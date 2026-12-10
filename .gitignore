@@ -1,0 +1,9 @@
+.env
+out/
+*.mp4
+*.mov
+*.mkv
+*.wav
+__pycache__/
+*.pyc
+.venv/
