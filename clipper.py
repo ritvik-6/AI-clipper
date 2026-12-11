@@ -75,7 +75,7 @@ def load_audio(video: Path):
     return np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
 
 
-def transcribe(video: Path, model_size: str, cache: Path):
+def transcribe(video: Path, model_size: str, cache: Path, on_progress=None):
     """Returns (segments, words). Cached to JSON so reruns are instant."""
     if cache.exists():
         print("[2/5] Using cached transcript.")
@@ -96,6 +96,8 @@ def transcribe(video: Path, model_size: str, cache: Path):
     )
     segments, words = [], []
     for seg in seg_iter:
+        if on_progress:
+            on_progress(min(1, seg.end / info.duration))
         segments.append({"start": seg.start, "end": seg.end, "text": seg.text.strip()})
         for w in seg.words or []:
             words.append({"start": w.start, "end": w.end, "word": w.word.strip()})
@@ -274,7 +276,7 @@ def ass_time(t: float) -> str:
 
 
 def build_ass(words, clip_start, clip_end, path: Path,
-              font="Arial", size=84, words_per_chunk=3, upper=True):
+              font="Arial", size=84, words_per_chunk=3, upper=True, highlight=None):
     ws = [w for w in words if w["start"] >= clip_start - 0.05 and w["end"] <= clip_end + 0.05]
     lines = [ASS_HEADER.format(font=font, size=size, outline=6, margin_v=520)]
 
@@ -289,7 +291,7 @@ def build_ass(words, clip_start, clip_end, path: Path,
             end = max(end, start + 0.05)
             parts = []
             for k, lab in enumerate(labels):
-                parts.append((HIGHLIGHT if k == j else NORMAL) + lab)
+                parts.append((highlight or HIGHLIGHT if k == j else NORMAL) + lab)
             text = " ".join(parts)
             lines.append(
                 f"Dialogue: 0,{ass_time(start)},{ass_time(end)},Default,,0,0,0,,{text}"
