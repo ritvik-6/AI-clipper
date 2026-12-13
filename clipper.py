@@ -49,7 +49,8 @@ def get_video(source: str, workdir: Path) -> Path:
         print("[1/5] Downloading video with yt-dlp...")
         out_tpl = str(workdir / "source.%(ext)s")
         subprocess.run(
-            ["yt-dlp", "-f", "bv*[height<=1080]+ba/b[height<=1080]/b",
+            ["yt-dlp", "-f", "bv*[height<=720]+ba/b[height<=720]/b",
+             "--concurrent-fragments", "4",
              "--merge-output-format", "mp4", "-o", out_tpl, source],
             check=True,
         )
@@ -88,12 +89,14 @@ def transcribe(video: Path, model_size: str, cache: Path, on_progress=None):
     try:
         model = WhisperModel(model_size, device="auto", compute_type="auto")
     except Exception:
-        model = WhisperModel(model_size, device="cpu", compute_type="int8")
+        model = WhisperModel(model_size, device="cpu", compute_type="int8",
+                             cpu_threads=os.cpu_count() or 4)
 
     audio = load_audio(video)
     print(f"   audio loaded: {len(audio) / 16000:.0f}s of audio", flush=True)
     seg_iter, info = model.transcribe(
-        audio, word_timestamps=True, vad_filter=True
+        audio, word_timestamps=True, vad_filter=True,
+        beam_size=1, condition_on_previous_text=False,
     )
     segments, words = [], []
     for seg in seg_iter:
@@ -310,11 +313,11 @@ def render_clip(video: Path, clip, ass_name: str, out_name: str, cwd: Path, mode
     if mode == "crop":
         vf = f"crop=ih*9/16:ih,scale=1080:1920,ass={ass_name}"
         cmd_filter = ["-vf", vf]
-    else:  # blur: full video centered over a blurred, zoomed copy of itself
+    else:  # blur: full video centered over a cheap blurred background
         fc = (
             "[0:v]split=2[a][b];"
-            "[a]scale=1080:1920:force_original_aspect_ratio=increase,"
-            "crop=1080:1920,boxblur=25:5[bg];"
+            "[a]scale=270:480:force_original_aspect_ratio=increase,"
+            "crop=270:480,boxblur=6:2,scale=1080:1920[bg];"
             "[b]scale=1080:-2[fg];"
             f"[bg][fg]overlay=(W-w)/2:(H-h)/2,ass={ass_name}[v]"
         )
@@ -325,9 +328,9 @@ def render_clip(video: Path, clip, ass_name: str, out_name: str, cwd: Path, mode
         "-ss", f"{clip['start']:.2f}", "-t", f"{dur:.2f}",
         "-i", str(Path(video).resolve()),
         *cmd_filter,
-        "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
+        "-c:v", "libx264", "-preset", "ultrafast", "-crf", "23",
         "-pix_fmt", "yuv420p",
-        "-c:a", "aac", "-b:a", "160k",
+        "-c:a", "aac", "-b:a", "128k",
         "-movflags", "+faststart",
         out_name,
     ]
