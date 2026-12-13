@@ -4,7 +4,7 @@ clipper.py - turn a long video into short vertical clips with burned-in,
 word-highlighted subtitles.
 
 Pipeline:
-  video -> faster-whisper (word timestamps) -> Claude picks highlights
+  video -> faster-whisper (word timestamps) -> LLM picks highlights
         -> ffmpeg cut + 9:16 reframe + ASS subtitles -> out/clip_XX.mp4
 
 Usage:
@@ -91,6 +91,7 @@ def transcribe(video: Path, model_size: str, cache: Path, on_progress=None):
         model = WhisperModel(model_size, device="cpu", compute_type="int8")
 
     audio = load_audio(video)
+    print(f"   audio loaded: {len(audio) / 16000:.0f}s of audio", flush=True)
     seg_iter, info = model.transcribe(
         audio, word_timestamps=True, vad_filter=True
     )
@@ -140,7 +141,7 @@ TRANSCRIPT:
 PROVIDERS = {
     # name: (base_url, api-key env var, default model)
     "gemini": ("https://generativelanguage.googleapis.com/v1beta/openai/", "GEMINI_API_KEY", "gemini-3.8-flash"),
-    "groq": ("https://api.groq.com/openai/v1", "GROQ_API_KEY", "llama-3.3-70b-versatile"),
+    "groq": ("https://api.groq.com/openai/v1", "GROQ_API_KEY", "openai/gpt-oss-120b"),
     "ollama": ("http://localhost:11434/v1", None, "llama3.1:8b"),
     "anthropic": (None, "ANTHROPIC_API_KEY", "claude-sonnet-4-6"),
 }
@@ -291,7 +292,7 @@ def build_ass(words, clip_start, clip_end, path: Path,
             end = max(end, start + 0.05)
             parts = []
             for k, lab in enumerate(labels):
-                parts.append((highlight or HIGHLIGHT if k == j else NORMAL) + lab)
+                parts.append(((highlight or HIGHLIGHT) if k == j else NORMAL) + lab)
             text = " ".join(parts)
             lines.append(
                 f"Dialogue: 0,{ass_time(start)},{ass_time(end)},Default,,0,0,0,,{text}"
@@ -322,7 +323,7 @@ def render_clip(video: Path, clip, ass_name: str, out_name: str, cwd: Path, mode
     cmd = [
         "ffmpeg", "-y", "-loglevel", "error",
         "-ss", f"{clip['start']:.2f}", "-t", f"{dur:.2f}",
-        "-i", str(video.resolve()),
+        "-i", str(Path(video).resolve()),
         *cmd_filter,
         "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
         "-pix_fmt", "yuv420p",
@@ -348,7 +349,7 @@ def main():
     ap.add_argument("--mode", choices=["blur", "crop"], default="blur",
                     help="blur = full video over blurred bg, crop = center crop")
     ap.add_argument("--provider", choices=list(PROVIDERS), default=os.environ.get("LLM_PROVIDER", "groq"),
-                    help="LLM for picking highlights (gemini/groq have free tiers, ollama is local)")
+                    help="LLM for picking highlights (groq has a free tier, ollama is local)")
     ap.add_argument("--llm", default=os.environ.get("LLM_MODEL"), help="override the provider's default model name")
     ap.add_argument("--list-models", action="store_true",
                     help="print the models your key can use for --provider, then exit")
