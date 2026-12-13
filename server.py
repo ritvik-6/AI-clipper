@@ -1,4 +1,5 @@
 import json, os, queue, re, shutil, threading, time, uuid
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from fastapi import Body, FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
@@ -36,10 +37,12 @@ def bgr(hexcol):
 
 def clean(o):
     c = lambda v, a, b: max(a, min(b, int(v)))
+    min_len = c(o.get("min_len", 25), 3, 120)
+    max_len = max(c(o.get("max_len", 60), 5, 300), min_len)
     return {
         "clips": c(o.get("clips", 5), 1, 15),
-        "min_len": c(o.get("min_len", 25), 10, 120),
-        "max_len": c(o.get("max_len", 60), 15, 180),
+        "min_len": min_len,
+        "max_len": max_len,
         "whisper": o.get("whisper", "small"),
         "mode": o.get("mode", "blur") if o.get("mode") in ("blur", "crop") else "blur",
         "provider": o.get("provider") or "groq",
@@ -49,12 +52,15 @@ def clean(o):
         "font_size": c(o.get("font_size", 80), 40, 140),
     }
 
+def model_for(o):
+    return o["llm"] or os.getenv("LLM_MODEL") or clipper.PROVIDERS[o["provider"]][2]
+
 
 def run(j):
     o, d = j["options"], JOBS / j["id"]
     out = d / "out"; out.mkdir(exist_ok=True)
     try:
-        upd(j, status="running", error=None, clips=[], progress=0)
+        upd(j, status="running", error=None, clips=[], story=None, tokens=0, progress=0)
         if j["source_type"] == "url":
             upd(j, stage="download", message="Downloading video")
             video = clipper.get_video(j["url"], d)
@@ -70,24 +76,30 @@ def run(j):
         upd(j, duration=words[-1]["end"])
 
         upd(j, stage="analyze", progress=0, message="Finding the best moments")
-        provider = o["provider"]
-        model = o["llm"] or os.getenv("LLM_MODEL") or clipper.PROVIDERS[provider][2]
-        picks = clipper.pick_highlights(segments, o["clips"], o["min_len"], o["max_len"],
-                                        provider, model)
+        t0 = clipper.usage_summary()["total"]
+        sentences = clipper.build_sentences(words)
+        picks = clipper.pick_highlights(sentences, o["clips"], o["min_len"], o["max_len"],
+                                        o["provider"], model_for(o))
+        upd(j, tokens=clipper.usage_summary()["total"] - t0)
 
         upd(j, stage="render", progress=0, message="Cutting and captioning")
-        res = []
-        for i, c in enumerate(picks, 1):
-            c = clipper.snap_to_words(c, words, o["max_len"])
+
+        def make(i, c):
             ass, name = f"clip_{i:02d}.ass", f"clip_{i:02d}.mp4"
             clipper.build_ass(words, c["start"], c["end"], out / ass, "Arial",
                               o["font_size"], 3, o["upper"], highlight=bgr(o["highlight"]))
             clipper.render_clip(video, c, ass, name, out, o["mode"])
-            res.append({"index": i, "title": c.get("title", f"Clip {i}"),
-                        "reason": c.get("reason", ""), "score": c.get("score"),
-                        "start": c["start"], "end": c["end"],
-                        "file": f"/files/{j['id']}/out/{name}"})
-            upd(j, progress=i / len(picks), clips=res)
+            return {"index": i, "title": c.get("title", f"Clip {i}"),
+                    "reason": c.get("reason", ""), "score": c.get("score"),
+                    "start": c["start"], "end": c["end"],
+                    "file": f"/files/{j['id']}/out/{name}"}
+
+        res = []
+        with ThreadPoolExecutor(max_workers=3) as ex:
+            futs = [ex.submit(make, i, c) for i, c in enumerate(picks, 1)]
+            for n, f in enumerate(futs, 1):
+                res.append(f.result())
+                upd(j, progress=n / len(picks), clips=sorted(res, key=lambda r: r["index"]))
         upd(j, status="done", message="Done")
     except (Exception, SystemExit) as e:
         msg = str(e)
@@ -122,6 +134,10 @@ def config():
     return {"provider": os.getenv("LLM_PROVIDER", "groq"), "llm": os.getenv("LLM_MODEL", ""),
             "groq_key": bool(os.getenv("GROQ_API_KEY")), "ffmpeg": bool(shutil.which("ffmpeg"))}
 
+@app.get("/api/usage")
+def usage():
+    return clipper.usage_summary()
+
 @app.get("/api/jobs")
 def jobs():
     js = [json.loads(p.read_text()) for p in JOBS.glob("*/job.json")]
@@ -142,7 +158,7 @@ async def create(file: UploadFile = File(None), url: str = Form(""), options: st
          "source_type": "file" if file else "url", "url": url.strip(), "status": "queued",
          "stage": "download" if not file else "transcribe", "progress": 0, "message": "Queued",
          "created": time.time(), "options": clean(json.loads(options)),
-         "duration": 0, "error": None, "clips": []}
+         "duration": 0, "error": None, "clips": [], "story": None, "tokens": 0}
     save(j); Q.put(jid)
     return j
 
@@ -151,7 +167,7 @@ def retry(jid: str, options: dict | None = Body(None)):
     j = load(jid)
     if options:
         j["options"] = clean({**j["options"], **options})
-    upd(j, status="queued", message="Queued", clips=[], error=None)
+    upd(j, status="queued", message="Queued", clips=[], story=None, error=None)
     Q.put(jid)
     return j
 
@@ -166,3 +182,25 @@ def download(jid: str, n: int):
     if not c: raise HTTPException(404, "No such clip")
     title = re.sub(r"[^\w\- ]", "", c["title"]).strip() or f"clip_{n}"
     return FileResponse(JOBS / jid / "out" / f"clip_{n:02d}.mp4", filename=f"{title}.mp4")
+
+@app.post("/api/jobs/{jid}/story")
+def story(jid: str):
+    j = load(jid)
+    if j["status"] != "done" or len(j["clips"]) < 2:
+        raise HTTPException(400, "Need a finished job with at least 2 clips.")
+    out = JOBS / jid / "out"
+    try:
+        plan = clipper.plan_story(j["clips"], j["options"]["provider"], model_for(j["options"]))
+        files = [f"clip_{k:02d}.mp4" for k in plan["order"]]
+        clipper.concat_clips(files, "story.mp4", out)
+    except Exception as e:
+        raise HTTPException(500, f"Storyline failed: {e}")
+    upd(j, story={**plan, "file": f"/files/{jid}/out/story.mp4"})
+    return j
+
+@app.get("/api/jobs/{jid}/story/download")
+def story_download(jid: str):
+    s = load(jid).get("story")
+    if not s: raise HTTPException(404, "No storyline yet")
+    title = re.sub(r"[^\w\- ]", "", s["title"]).strip() or "story"
+    return FileResponse(JOBS / jid / "out" / "story.mp4", filename=f"{title}.mp4")
