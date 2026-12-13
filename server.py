@@ -1,6 +1,6 @@
-import json, queue, re, shutil, threading, time, uuid
+import json, os, queue, re, shutil, threading, time, uuid
 from pathlib import Path
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import Body, FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 import clipper
@@ -17,8 +17,11 @@ def path(jid): return JOBS / jid / "job.json"
 
 def save(j):
     j["updated"] = time.time()
+    p = path(j["id"])
+    if not p.parent.exists():      # job was deleted mid-run, don't crash
+        return
     with LOCK:
-        path(j["id"]).write_text(json.dumps(j))
+        p.write_text(json.dumps(j))
 
 def load(jid):
     try: return json.loads(path(jid).read_text())
@@ -54,45 +57,56 @@ def run(j):
         upd(j, status="running", error=None, clips=[], progress=0)
         if j["source_type"] == "url":
             upd(j, stage="download", message="Downloading video")
-            video = clipper.get_video(j["url"], str(d))
+            video = clipper.get_video(j["url"], d)
         else:
-            video = str(next(d.glob("src.*")))
+            video = next(d.glob("src.*"))
+
         upd(j, stage="transcribe", progress=0, message="Transcribing speech")
-        segs = clipper.transcribe(video, o["whisper"], str(out / "transcript.json"),
-                                  on_progress=lambda p: upd(j, progress=p))
-        words = [w for s in segs for w in s["words"]]  # ADAPT if transcript shape differs
-        upd(j, duration=words[-1]["end"] if words else 0)
+        segments, words = clipper.transcribe(
+            video, o["whisper"], out / "transcript.json",
+            on_progress=lambda p: upd(j, progress=p))
+        if not words:
+            raise RuntimeError("No speech detected.")
+        upd(j, duration=words[-1]["end"])
 
         upd(j, stage="analyze", progress=0, message="Finding the best moments")
-        # ADAPT: match your pick_highlights signature
-        picks = clipper.pick_highlights(segs, o["clips"], o["min_len"], o["max_len"],
-                                        o["provider"], o["llm"] or None)
+        provider = o["provider"]
+        model = o["llm"] or os.getenv("LLM_MODEL") or clipper.PROVIDERS[provider][2]
+        picks = clipper.pick_highlights(segments, o["clips"], o["min_len"], o["max_len"],
+                                        provider, model)
 
         upd(j, stage="render", progress=0, message="Cutting and captioning")
         res = []
         for i, c in enumerate(picks, 1):
             c = clipper.snap_to_words(c, words, o["max_len"])
-            ass = f"clip_{i:02d}.ass"; name = f"clip_{i:02d}.mp4"
-            clipper.build_ass(words, c["start"], c["end"], str(out / ass), "Arial",
+            ass, name = f"clip_{i:02d}.ass", f"clip_{i:02d}.mp4"
+            clipper.build_ass(words, c["start"], c["end"], out / ass, "Arial",
                               o["font_size"], 3, o["upper"], highlight=bgr(o["highlight"]))
-            clipper.render_clip(video, c, ass, name, str(out), o["mode"])
+            clipper.render_clip(video, c, ass, name, out, o["mode"])
             res.append({"index": i, "title": c.get("title", f"Clip {i}"),
                         "reason": c.get("reason", ""), "score": c.get("score"),
-                        "start": c["start"], "end": c["end"], "file": f"/files/{j['id']}/out/{name}"})
+                        "start": c["start"], "end": c["end"],
+                        "file": f"/files/{j['id']}/out/{name}"})
             upd(j, progress=i / len(picks), clips=res)
         upd(j, status="done", message="Done")
-    except Exception as e:
+    except (Exception, SystemExit) as e:
         msg = str(e)
-        if "API_KEY" in msg.upper() or "401" in msg: msg = "Check GROQ_API_KEY in your .env and restart the server. " + msg
-        if "ffmpeg" in msg.lower(): msg = "ffmpeg isn't on PATH. " + msg
+        if "API_KEY" in msg.upper() or "401" in msg:
+            msg = "Check your API key in .env and restart the server. " + msg
+        if "ffmpeg" in msg.lower():
+            msg = "ffmpeg isn't on PATH. " + msg
         upd(j, status="error", error=msg)
 
 
 def worker():
     while True:
         jid = Q.get()
-        try: run(load(jid))
-        finally: Q.task_done()
+        try:
+            run(load(jid))
+        except BaseException as e:
+            print(f"worker error on {jid}: {e}")
+        finally:
+            Q.task_done()
 
 threading.Thread(target=worker, daemon=True).start()
 
@@ -105,7 +119,6 @@ for p in JOBS.glob("*/job.json"):  # recover from restart
 
 @app.get("/api/config")
 def config():
-    import os
     return {"provider": os.getenv("LLM_PROVIDER", "groq"), "llm": os.getenv("LLM_MODEL", ""),
             "groq_key": bool(os.getenv("GROQ_API_KEY")), "ffmpeg": bool(shutil.which("ffmpeg"))}
 
@@ -134,9 +147,10 @@ async def create(file: UploadFile = File(None), url: str = Form(""), options: st
     return j
 
 @app.post("/api/jobs/{jid}/retry")
-def retry(jid: str, options: dict = None):
+def retry(jid: str, options: dict | None = Body(None)):
     j = load(jid)
-    if options: j["options"] = clean({**j["options"], **options})
+    if options:
+        j["options"] = clean({**j["options"], **options})
     upd(j, status="queued", message="Queued", clips=[], error=None)
     Q.put(jid)
     return j

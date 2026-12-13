@@ -1,9 +1,13 @@
 .env
 out/
+jobs/
 *.mp4
 *.mov
 *.mkv
 *.wav
 __pycache__/
-*.pyc
 .venv/
+node_modules/
+frontend/node_modules/
+frontend/dist/
+.freebuff/
