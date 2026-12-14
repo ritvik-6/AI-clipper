@@ -85,18 +85,28 @@ def usage_summary():
 # --------------------------------------------------------------------------
 # 1. Input
 # --------------------------------------------------------------------------
+def run_ytdlp(args):
+    """Run yt-dlp; on failure, self-update and retry once."""
+    cmd = [sys.executable, "-m", "yt_dlp", *args]
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if r.returncode != 0:
+        print("yt-dlp failed, updating and retrying...")
+        subprocess.run([sys.executable, "-m", "pip", "install", "-U", "yt-dlp"],
+                       capture_output=True)
+        r = subprocess.run(cmd, capture_output=True, text=True)
+    if r.returncode != 0:
+        lines = (r.stderr or "").strip().splitlines()
+        raise RuntimeError("yt-dlp: " + (lines[-1] if lines else "unknown error"))
 
 def get_video(source: str, workdir: Path) -> Path:
     """Return a local video path. Downloads with yt-dlp if source is a URL."""
     if re.match(r"^https?://", source):
         print("[1/5] Downloading video with yt-dlp...")
         out_tpl = str(workdir / "source.%(ext)s")
-        subprocess.run(
-            ["yt-dlp", "-f", "bv*[height<=720]+ba/b[height<=720]/b",
-             "--concurrent-fragments", "4",
-             "--merge-output-format", "mp4", "-o", out_tpl, source],
-            check=True,
-        )
+        run_ytdlp(["-f", "bv*[height<=720]+ba/b[height<=720]/b",
+           "--concurrent-fragments", "4",
+           "--merge-output-format", "mp4",
+           "-o", out_tpl, source])
         return next(workdir.glob("source.*"))
     p = Path(source)
     if not p.exists():
