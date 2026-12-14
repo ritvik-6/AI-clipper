@@ -20,6 +20,7 @@ const ago = (t) => {
   return s < 60 ? "just now" : s < 3600 ? `${Math.floor(s / 60)}m ago` : s < 86400 ? `${Math.floor(s / 3600)}h ago` : `${Math.floor(s / 86400)}d ago`;
 };
 const tc = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+const num = (x) => Number(x || 0).toLocaleString();
 
 function useSettings() {
   const [s, set] = useState(() => {
@@ -29,6 +30,23 @@ function useSettings() {
   return [s, (k, v) => set((p) => ({ ...p, [k]: v }))];
 }
 
+function Usage({ u }) {
+  if (!u) return null;
+  const pct = u.daily_limit ? Math.min(100, (u.today / u.daily_limit) * 100) : 0;
+  return (
+    <div style={{ marginTop: 16, fontSize: 13, lineHeight: 1.5 }}>
+      <b>Tokens today:</b> {num(u.today)}{u.daily_limit ? ` / ${num(u.daily_limit)}` : ""}
+      {u.daily_limit > 0 && (
+        <div style={{ height: 6, borderRadius: 3, background: "rgba(128,128,128,.3)", margin: "4px 0" }}>
+          <i style={{ display: "block", height: "100%", borderRadius: 3, width: `${pct}%`, background: pct > 85 ? "#C62F3E" : "#3446FF" }} />
+        </div>
+      )}
+      {u.remaining != null && <div>Left today: {num(u.remaining)}</div>}
+      <div style={{ opacity: 0.7 }}>All time: {num(u.total)} ({u.calls} calls)</div>
+    </div>
+  );
+}
+
 function Settings({ s, setS }) {
   return (
     <div className="settings">
@@ -36,10 +54,10 @@ function Settings({ s, setS }) {
         <input type="range" min="1" max="15" value={s.clips} onChange={(e) => setS("clips", +e.target.value)} />
       </label>
       <div className="row">
-        <label>Min length (s)
+        <label>Min length (s, soft)
           <input type="number" value={s.min_len} onChange={(e) => setS("min_len", +e.target.value)} />
         </label>
-        <label>Max length (s)
+        <label>Max length (s, soft)
           <input type="number" value={s.max_len} onChange={(e) => setS("max_len", +e.target.value)} />
         </label>
       </div>
@@ -151,7 +169,7 @@ function ClipCard({ job, c, active }) {
   return (
     <div ref={ref} className={"clip" + (active ? " active" : "")}>
       <video src={c.file} controls preload="metadata" />
-      <h3>{c.title}</h3>
+      <h3>{c.index}. {c.title}</h3>
       <p className="meta">{c.score != null && <>Score {c.score} · </>}{tc(c.start)}–{tc(c.end)} · {Math.round(c.end - c.start)}s</p>
       <p className="reason">{c.reason}</p>
       <div className="row">
@@ -165,8 +183,16 @@ function ClipCard({ job, c, active }) {
 function JobView({ job, s, setS, onChange }) {
   const [active, setActive] = useState(null);
   const [regen, setRegen] = useState(false);
+  const [sbusy, setSbusy] = useState(false);
+  const [serr, setSerr] = useState("");
   const idx = STAGES.findIndex(([k]) => k === job.stage);
   const retry = async (opts) => { setRegen(false); await api(`/api/jobs/${job.id}/retry`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(opts || null) }); onChange(); };
+  const makeStory = async () => {
+    setSerr(""); setSbusy(true);
+    try { await api(`/api/jobs/${job.id}/story`, { method: "POST" }); onChange(); }
+    catch (e) { setSerr(e.message); }
+    setSbusy(false);
+  };
   return (
     <div className="job">
       <h2>{job.name}</h2>
@@ -190,10 +216,29 @@ function JobView({ job, s, setS, onChange }) {
       {job.status === "done" && (
         <>
           <Timeline job={job} active={active} onPick={setActive} />
+          {job.tokens > 0 && <p className="meta">Tokens used for this job: {num(job.tokens)}</p>}
           <div className="row">
             <button className="btn" onClick={() => setRegen(!regen)}>Regenerate with new settings</button>
+            {job.clips.length > 1 && (
+              <button className="btn" disabled={sbusy} onClick={makeStory}>
+                {sbusy ? "Building storyline…" : job.story ? "Rebuild storyline video" : "Make storyline video"}
+              </button>
+            )}
           </div>
+          {serr && <p className="err">{serr}</p>}
           {regen && (<><Settings s={s} setS={setS} /><button className="primary" onClick={() => retry(s)}>Make clips again</button></>)}
+          {job.story && (
+            <div className="clip" style={{ maxWidth: 360, margin: "16px 0" }}>
+              <video src={`${job.story.file}?t=${Math.floor(job.updated || 0)}`} controls preload="metadata" />
+              <h3>{job.story.title}</h3>
+              <p className="reason">{job.story.description}</p>
+              <p className="meta">Clip order: {job.story.order.join(" → ")}</p>
+              <div className="row">
+                <a className="btn" href={`/api/jobs/${job.id}/story/download`}>Download</a>
+                <button className="btn" onClick={() => navigator.clipboard.writeText(`${job.story.title}\n\n${job.story.description}`)}>Copy title + description</button>
+              </div>
+            </div>
+          )}
           <div className="grid">{job.clips.map((c) => <ClipCard key={c.index} job={job} c={c} active={active === c.index} />)}</div>
         </>
       )}
@@ -205,8 +250,12 @@ export default function App() {
   const [jobs, setJobs] = useState([]);
   const [sel, setSel] = useState(null);
   const [cfg, setCfg] = useState(null);
+  const [usage, setUsage] = useState(null);
   const [s, setS] = useSettings();
-  const refresh = () => api("/api/jobs").then(setJobs).catch(() => {});
+  const refresh = () => {
+    api("/api/jobs").then(setJobs).catch(() => {});
+    api("/api/usage").then(setUsage).catch(() => {});
+  };
   useEffect(() => { refresh(); api("/api/config").then(setCfg).catch(() => {}); const t = setInterval(refresh, 1500); return () => clearInterval(t); }, []);
   const job = jobs.find((j) => j.id === sel);
   const del = async (id) => { await api(`/api/jobs/${id}`, { method: "DELETE" }); if (sel === id) setSel(null); refresh(); };
@@ -227,6 +276,7 @@ export default function App() {
             </li>
           ))}
         </ul>
+        <Usage u={usage} />
       </aside>
       <main>
         {cfg && (!cfg.ffmpeg || !cfg.groq_key) && (
