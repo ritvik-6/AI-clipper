@@ -15,71 +15,11 @@ import re
 import shutil
 import subprocess
 import sys
-import threading
 import time
 from pathlib import Path
 
-
-def load_env(path=".env"):
-    """Tiny .env loader: KEY=value lines, no extra package needed."""
-    p = Path(__file__).resolve().parent / path
-    if not p.exists():
-        p = Path(path)
-    if not p.exists():
-        return
-    for line in p.read_text(encoding="utf-8-sig").splitlines():
-        line = line.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        k, v = line.split("=", 1)
-        os.environ.setdefault(k.strip(), v.strip().strip('"').strip("'"))
-
-
-load_env()
-
-# --------------------------------------------------------------------------
-# Token usage tracking (saved to usage.json, counts only this app's calls)
-# --------------------------------------------------------------------------
-
-USAGE_FILE = Path(__file__).resolve().parent / "usage.json"
-_USAGE_LOCK = threading.Lock()
-
-
-def _today():
-    return time.strftime("%Y-%m-%d", time.gmtime())  # UTC day
-
-
-def _load_usage():
-    try:
-        return json.loads(USAGE_FILE.read_text(encoding="utf-8"))
-    except Exception:
-        return {"total": 0, "prompt": 0, "completion": 0, "calls": 0, "days": {}}
-
-
-def record_usage(prompt_tokens, completion_tokens):
-    p, c = int(prompt_tokens or 0), int(completion_tokens or 0)
-    with _USAGE_LOCK:
-        u = _load_usage()
-        u["prompt"] += p
-        u["completion"] += c
-        u["total"] += p + c
-        u["calls"] += 1
-        u["days"][_today()] = u["days"].get(_today(), 0) + p + c
-        USAGE_FILE.write_text(json.dumps(u), encoding="utf-8")
-
-
-def usage_summary():
-    u = _load_usage()
-    today = u["days"].get(_today(), 0)
-    try:
-        limit = int(os.environ.get("DAILY_TOKEN_LIMIT", "0") or 0)
-    except ValueError:
-        limit = 0
-    return {
-        "total": u["total"], "prompt": u["prompt"], "completion": u["completion"],
-        "calls": u["calls"], "today": today, "daily_limit": limit,
-        "remaining": max(0, limit - today) if limit else None,
-    }
+from aiclipper.config import CHUNK_CHARS, PROVIDERS, STAGES, load_env
+from aiclipper.usage import record_usage, usage_summary
 
 
 # --------------------------------------------------------------------------
