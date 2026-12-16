@@ -37,8 +37,8 @@ def bgr(hexcol):
 
 def clean(o):
     c = lambda v, a, b: max(a, min(b, int(v)))
-    min_len = c(o.get("min_len", 25), 3, 120)
-    max_len = max(c(o.get("max_len", 60), 5, 300), min_len)
+    min_len = c(o.get("min_len", 20), 3, 120)
+    max_len = max(c(o.get("max_len", 45), 5, 300), min_len)
     return {
         "clips": c(o.get("clips", 5), 1, 15),
         "min_len": min_len,
@@ -71,15 +71,13 @@ def run(j):
         segments, words = clipper.transcribe(
             video, o["whisper"], out / "transcript.json",
             on_progress=lambda p: upd(j, progress=p))
-        if not words:
-            raise RuntimeError("No speech detected.")
-        upd(j, duration=words[-1]["end"])
+        import signals
+        upd(j, duration=signals.probe_duration(video))
 
         upd(j, stage="analyze", progress=0, message="Finding the best moments")
         t0 = clipper.usage_summary()["total"]
-        sentences = clipper.build_sentences(words)
-        picks = clipper.pick_highlights(sentences, o["clips"], o["min_len"], o["max_len"],
-                                        o["provider"], model_for(o))
+        picks = clipper.find_clips(video, words, o["clips"], o["min_len"], o["max_len"],
+                                   o["provider"], model_for(o), out)
         upd(j, tokens=clipper.usage_summary()["total"] - t0)
 
         upd(j, stage="render", progress=0, message="Cutting and captioning")
@@ -91,6 +89,7 @@ def run(j):
             clipper.render_clip(video, c, ass, name, out, o["mode"])
             return {"index": i, "title": c.get("title", f"Clip {i}"),
                     "reason": c.get("reason", ""), "score": c.get("score"),
+                    "description": c.get("description", ""), "hashtags": c.get("hashtags", []),
                     "start": c["start"], "end": c["end"],
                     "file": f"/files/{j['id']}/out/{name}"}
 
@@ -132,7 +131,8 @@ for p in JOBS.glob("*/job.json"):  # recover from restart
 @app.get("/api/config")
 def config():
     return {"provider": os.getenv("LLM_PROVIDER", "groq"), "llm": os.getenv("LLM_MODEL", ""),
-            "groq_key": bool(os.getenv("GROQ_API_KEY")), "ffmpeg": bool(shutil.which("ffmpeg"))}
+            "groq_key": bool(os.getenv("GROQ_API_KEY")),
+            "keys": {p: (not v[1]) or bool(os.getenv(v[1])) for p, v in clipper.PROVIDERS.items()}, "ffmpeg": bool(shutil.which("ffmpeg"))}
 
 @app.get("/api/usage")
 def usage():

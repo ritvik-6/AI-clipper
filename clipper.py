@@ -145,7 +145,13 @@ def transcribe(video: Path, model_size: str, cache: Path, on_progress=None):
         model = WhisperModel(model_size, device="cpu", compute_type="int8",
                              cpu_threads=os.cpu_count() or 4)
 
-    audio = load_audio(video)
+    try:
+        audio = load_audio(video)
+    except subprocess.CalledProcessError:
+        audio = []          # video has no audio track
+    if len(audio) == 0:
+        cache.write_text(json.dumps({"segments": [], "words": []}), encoding="utf-8")
+        return [], []
     print(f"   audio loaded: {len(audio) / 16000:.0f}s of audio", flush=True)
     seg_iter, info = model.transcribe(
         audio, word_timestamps=True, vad_filter=True,
@@ -220,12 +226,11 @@ TRANSCRIPT:
 
 PROVIDERS = {
     # name: (base_url, api-key env var, default model)
-    "gemini": ("https://generativelanguage.googleapis.com/v1beta/openai/", "GEMINI_API_KEY", "gemini-3.8-flash"),
     "groq": ("https://api.groq.com/openai/v1", "GROQ_API_KEY", "openai/gpt-oss-120b"),
     "ollama": ("http://localhost:11434/v1", None, "llama3.1:8b"),
     "anthropic": (None, "ANTHROPIC_API_KEY", "claude-sonnet-4-6"),
 }
-CHUNK_CHARS = {"gemini": 40000, "groq": 12000, "ollama": 6000, "anthropic": 80000}
+CHUNK_CHARS = {"groq": 12000, "ollama": 6000, "anthropic": 80000}
 
 
 def call_llm(prompt, provider, model):
@@ -492,12 +497,21 @@ def concat_clips(files, out_name, cwd):
 # Main
 # --------------------------------------------------------------------------
 
+def find_clips(video, words, n, min_len, max_len, provider, model, cache_dir):
+    """Caption-independent finder (see shorts.py). Returns clips with title/description/hashtags."""
+    import shorts
+    ask = lambda p: call_llm_retry(p, provider, model)
+    return shorts.find_clips(video, words, build_sentences(words), n, min_len, max_len, ask,
+                             snap_to_sentences, Path(cache_dir) / "signals.json",
+                             chunk_segments, CHUNK_CHARS[provider])
+
+
 def main():
     ap = argparse.ArgumentParser(description="AI video clipper")
     ap.add_argument("source", help="video file path or URL")
     ap.add_argument("--clips", type=int, default=5, help="number of clips")
-    ap.add_argument("--min", type=int, default=25, dest="min_len", help="min clip seconds (soft)")
-    ap.add_argument("--max", type=int, default=60, dest="max_len", help="max clip seconds (soft)")
+    ap.add_argument("--min", type=int, default=20, dest="min_len", help="min clip seconds (soft)")
+    ap.add_argument("--max", type=int, default=45, dest="max_len", help="max clip seconds (soft)")
     ap.add_argument("--whisper", default="small",
                     help="whisper model: tiny/base/small/medium/large-v3")
     ap.add_argument("--mode", choices=["blur", "crop"], default="blur",
@@ -534,11 +548,7 @@ def main():
 
     video = get_video(args.source, out)
     segments, words = transcribe(video, args.whisper, out / "transcript.json")
-    if not words:
-        sys.exit("No speech detected.")
-
-    sentences = build_sentences(words)
-    clips = pick_highlights(sentences, args.clips, args.min_len, args.max_len, args.provider, llm_model)
+    clips = find_clips(video, words, args.clips, args.min_len, args.max_len, args.provider, llm_model, out)
 
     print(f"[4/5] Rendering {len(clips)} clips...")
     meta = []
