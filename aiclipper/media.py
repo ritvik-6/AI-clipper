@@ -8,29 +8,68 @@ from pathlib import Path
 
 
 def run_ytdlp(args):
-    """Run yt-dlp; on failure, self-update and retry once."""
+    """Run yt-dlp and return a useful, credential-safe failure message."""
     cmd = [sys.executable, "-m", "yt_dlp", *args]
-    result = subprocess.run(cmd, capture_output=True, text=True)
+    result = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
     if result.returncode != 0:
-        print("yt-dlp failed, updating and retrying...")
-        subprocess.run([sys.executable, "-m", "pip", "install", "-U", "yt-dlp"],
-                       capture_output=True)
-        result = subprocess.run(cmd, capture_output=True, text=True)
-    if result.returncode != 0:
-        lines = (result.stderr or "").strip().splitlines()
-        raise RuntimeError("yt-dlp: " + (lines[-1] if lines else "unknown error"))
+        detail = (result.stderr or "") + "\n" + (result.stdout or "")
+        if re.search(r"HTTP Error 403|HTTP Error 401|403 Forbidden", detail, re.IGNORECASE):
+            if os.environ.get("YTDLP_COOKIES_FROM_BROWSER") or os.environ.get("YTDLP_COOKIES_FILE"):
+                next_step = (
+                    "The configured browser session was also denied. Refresh the session in that "
+                    "browser and retry, or download the video there and upload the file."
+                )
+            else:
+                next_step = (
+                    "If this is a video you can access, configure YTDLP_COOKIES_FROM_BROWSER "
+                    "(for example, chrome or firefox) and restart the app, or download the video "
+                    "in your browser and upload the file."
+                )
+            raise RuntimeError(
+                "yt-dlp was denied by the video host (HTTP 403). The app retried with another "
+                f"format. {next_step} Do not share your browser cookies."
+            )
+        lines = [line.strip() for line in detail.splitlines() if line.strip()]
+        safe_line = next((line for line in reversed(lines)
+                          if "error:" in line.lower() and "http" not in line.lower()), None)
+        if safe_line:
+            safe_line = re.sub(r"https?://\S+", "<URL>", safe_line)
+        raise RuntimeError("yt-dlp: " + (safe_line or "Download failed. Check the link and try again."))
 
 
 def get_video(source: str, workdir: Path) -> Path:
     """Return a local video path. Downloads with yt-dlp if source is a URL."""
     if re.match(r"^https?://", source):
         print("[1/5] Downloading video with yt-dlp...")
+        workdir.mkdir(parents=True, exist_ok=True)
         out_tpl = str(workdir / "source.%(ext)s")
-        run_ytdlp(["-f", "bv*[height<=720]+ba/b[height<=720]/b",
-           "--concurrent-fragments", "4",
-           "--merge-output-format", "mp4",
-           "-o", out_tpl, source])
-        return next(workdir.glob("source.*"))
+        common = ["--retries", "3", "--fragment-retries", "3", "--extractor-retries", "2",
+                  "--retry-sleep", "http:exp=1:5", "--retry-sleep", "fragment:exp=1:5"]
+        cookie_file = os.environ.get("YTDLP_COOKIES_FILE")
+        cookie_browser = os.environ.get("YTDLP_COOKIES_FROM_BROWSER")
+        if cookie_file:
+            common.extend(["--cookies", cookie_file])
+        elif cookie_browser:
+            common.extend(["--cookies-from-browser", cookie_browser])
+        formats = ("bv*[height<=720]+ba/b[height<=720]/b", "best[height<=720]/best")
+        last_error = None
+        for attempt, format_selector in enumerate(formats, 1):
+            for stale in workdir.glob("source.*"):
+                if stale.is_file():
+                    stale.unlink()
+            try:
+                run_ytdlp([*common, "-f", format_selector, "--concurrent-fragments", "4",
+                           "--merge-output-format", "mp4", "-o", out_tpl, source])
+                downloaded = [path for path in workdir.glob("source.*")
+                              if path.is_file() and not path.name.endswith((".part", ".ytdl"))]
+                if downloaded:
+                    return downloaded[0]
+                raise RuntimeError("yt-dlp completed but did not create a video file.")
+            except RuntimeError as error:
+                last_error = error
+                if attempt < len(formats):
+                    print("   Download format was rejected; retrying with a compatible single-file format...")
+        raise last_error
     path = Path(source)
     if not path.exists():
         sys.exit(f"File not found: {source}")

@@ -15,6 +15,7 @@ frontend/dist/
 .freebuff/
 
 *.bak
+cookies*.txt
 out_test*/
 
 out_*/

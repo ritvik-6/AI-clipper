@@ -1,7 +1,7 @@
 faster-whisper
 openai
 anthropic
-yt-dlp
+yt-dlp[default]
 numpy
 fastapi
 uvicorn
