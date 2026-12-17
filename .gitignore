@@ -16,3 +16,5 @@ frontend/dist/
 
 *.bak
 out_test*/
+
+out_*/
