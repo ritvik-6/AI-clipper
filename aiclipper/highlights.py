@@ -3,8 +3,78 @@ fused signals -> pass 1 (finder) -> pass 2 (Shorts critic, rubric) -> hook trim 
 import json
 import re
 import sys
+from pathlib import Path
+from typing import TypedDict
 
 from . import signals
+from .config import CHUNK_CHARS
+from .llm import call_llm_retry
+
+
+class Clip(TypedDict, total=False):
+    start: float
+    end: float
+    score: float
+    why: str
+    id: int
+    title: str
+    description: str
+    hashtags: list[str]
+    reason: str
+    kind: str
+
+
+def build_sentences(words, gap=0.9):
+    """Group timestamped words into sentences and long-pause units."""
+    sentences, current = [], []
+    for index, word in enumerate(words):
+        current.append(word)
+        following = words[index + 1] if index + 1 < len(words) else None
+        ends = word["word"].rstrip("\"')\u201d\u2019").endswith((".", "?", "!", "\u2026"))
+        pause = following is not None and following["start"] - word["end"] > gap
+        if ends or pause or following is None:
+            sentences.append({"start": current[0]["start"], "end": current[-1]["end"],
+                              "text": " ".join(item["word"] for item in current)})
+            current = []
+    return sentences
+
+
+def chunk_segments(segments, max_chars):
+    chunks, current, size = [], [], 0
+    for segment in segments:
+        line = f"[{segment['start']:.1f}-{segment['end']:.1f}] {segment['text']}"
+        if current and size + len(line) > max_chars:
+            chunks.append(current)
+            current, size = [], 0
+        current.append(line)
+        size += len(line) + 1
+    if current:
+        chunks.append(current)
+    return chunks
+
+
+def snap_to_sentences(clip, sentences, min_len, max_len):
+    if not sentences:
+        return clip
+    hard_max = max_len * 1.5
+    i = next((k for k, sentence in enumerate(sentences) if sentence["end"] > clip["start"]), len(sentences) - 1)
+    j = max(i, max((k for k, sentence in enumerate(sentences) if sentence["start"] < clip["end"]), default=i))
+    def duration():
+        return sentences[j]["end"] - sentences[i]["start"]
+    while duration() < min_len and j + 1 < len(sentences):
+        j += 1
+    while duration() < min_len and i > 0:
+        i -= 1
+    while duration() > hard_max and j > i:
+        j -= 1
+    return {**clip, "start": max(0.0, sentences[i]["start"] - 0.2), "end": sentences[j]["end"] + 0.4}
+
+
+def select_clips(video, words, n, min_len, max_len, provider, model, cache_dir):
+    ask = lambda prompt: call_llm_retry(prompt, provider, model)
+    return find_clips(video, words, build_sentences(words), n, min_len, max_len, ask,
+                      snap_to_sentences, Path(cache_dir) / "signals.json",
+                      chunk_segments, CHUNK_CHARS[provider])
 
 W = {"hook": 0.30, "peak": 0.25, "payoff": 0.20, "standalone": 0.15, "loop": 0.10}
 
