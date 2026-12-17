@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { useJobs } from "./hooks/useJobs.js";
 import { useSettings } from "./hooks/useSettings.js";
+import { useUsage } from "./hooks/useUsage.js";
 import JobView from "./components/JobView.jsx";
 import NewProject from "./components/NewProject.jsx";
 import Sidebar from "./components/Sidebar.jsx";
@@ -19,6 +20,7 @@ function noticesFor(config, provider) {
 export default function App() {
   const { jobs, job, selectedId, setSelectedId, config, refresh, upsert, remove, create, retry } = useJobs();
   const [settings, setSetting] = useSettings();
+  const usage = useUsage();
   const [navOpen, setNavOpen] = useState(false);
   const notes = noticesFor(config, settings.provider);
 
@@ -47,6 +49,7 @@ export default function App() {
       <div className="shell">
       <Sidebar
         jobs={jobs}
+        usage={usage}
         selectedId={selectedId}
         open={navOpen}
         onToggle={() => setNavOpen((open) => !open)}

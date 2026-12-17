@@ -20,6 +20,7 @@ from pathlib import Path
 
 from aiclipper.config import CHUNK_CHARS, PROVIDERS, STAGES, load_env
 from aiclipper.media import get_video, load_audio, run_ytdlp
+from aiclipper.subtitles import ass_time, build_ass
 from aiclipper.transcribe import transcribe
 from aiclipper.usage import record_usage, usage_summary
 
@@ -201,54 +202,6 @@ def pick_highlights(sentences, n, min_len, max_len, provider, model):
 # --------------------------------------------------------------------------
 # 4. Subtitles (ASS with active-word highlight)
 # --------------------------------------------------------------------------
-
-ASS_HEADER = """[Script Info]
-ScriptType: v4.00+
-PlayResX: 1080
-PlayResY: 1920
-WrapStyle: 2
-
-[V4+ Styles]
-Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Default,{font},{size},&H00FFFFFF,&H00FFFFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,{outline},3,2,60,60,{margin_v},1
-
-[Events]
-Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
-"""
-
-HIGHLIGHT = r"{\c&H00E5FF&}"   # yellow-ish (BGR)
-NORMAL = r"{\c&HFFFFFF&}"      # white
-
-
-def ass_time(t: float) -> str:
-    t = max(0.0, t)
-    h, rem = divmod(t, 3600)
-    m, s = divmod(rem, 60)
-    return f"{int(h)}:{int(m):02d}:{s:05.2f}"
-
-
-def build_ass(words, clip_start, clip_end, path: Path,
-              font="Arial", size=84, words_per_chunk=3, upper=True, highlight=None):
-    ws = [w for w in words if w["start"] >= clip_start - 0.05 and w["end"] <= clip_end + 0.05]
-    lines = [ASS_HEADER.format(font=font, size=size, outline=6, margin_v=520)]
-
-    for i in range(0, len(ws), words_per_chunk):
-        chunk = ws[i:i + words_per_chunk]
-        labels = [(w["word"].upper() if upper else w["word"]).replace("{", "(").replace("}", ")")
-                  for w in chunk]
-        for j, w in enumerate(chunk):
-            start = w["start"] - clip_start
-            end = (chunk[j + 1]["start"] if j + 1 < len(chunk) else w["end"]) - clip_start
-            end = max(end, start + 0.05)
-            parts = []
-            for k, lab in enumerate(labels):
-                parts.append(((highlight or HIGHLIGHT) if k == j else NORMAL) + lab)
-            text = " ".join(parts)
-            lines.append(
-                f"Dialogue: 0,{ass_time(start)},{ass_time(end)},Default,,0,0,0,,{text}"
-            )
-    path.write_text("\n".join(lines), encoding="utf-8")
-
 
 # --------------------------------------------------------------------------
 # 5. Render with ffmpeg
