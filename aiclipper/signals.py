@@ -7,14 +7,7 @@ from pathlib import Path
 
 import numpy as np
 
-
-def probe_duration(video):
-    r = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration",
-                        "-of", "default=nw=1:nk=1", str(video)], capture_output=True, text=True)
-    try:
-        return float(r.stdout.strip())
-    except ValueError:
-        return 0.0
+from .media import probe_duration
 
 
 def audio_energy(video):
@@ -74,9 +67,12 @@ def fuse(sentences, sig, bin_s=5, gap=4):
     """One timeline: sentences tagged with LOUD / cuts, plus 'no speech' bins where
     something happens (loud or cutting) but nobody talks."""
     items = []
+    # LOUD = top 15% of this video's own sentence peaks (a fixed cutoff tags nearly every line)
+    peaks = [stats(sig, s["start"], s["end"])[0] for s in sentences]
+    loud_cut = max(0.9, float(np.percentile(peaks, 85))) if peaks else 0.9
     for s in sentences:
         pk, _, cuts = stats(sig, s["start"], s["end"])
-        tags = (["LOUD"] if pk >= 0.9 else []) + ([f"{cuts} cuts"] if cuts else [])
+        tags = (["LOUD"] if pk >= loud_cut else []) + ([f"{cuts} cuts"] if cuts else [])
         text = (f"({', '.join(tags)}) " if tags else "") + s["text"]
         items.append({"start": s["start"], "end": s["end"], "text": text})
 

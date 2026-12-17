@@ -5,6 +5,7 @@ from fastapi import Body, FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 import clipper
+from aiclipper.media import probe_duration
 
 JOBS = Path(__file__).parent / "jobs"
 JOBS.mkdir(exist_ok=True)
@@ -72,7 +73,7 @@ def run(j):
             video, o["whisper"], out / "transcript.json",
             on_progress=lambda p: upd(j, progress=p))
         import signals
-        upd(j, duration=signals.probe_duration(video))
+        upd(j, duration=probe_duration(video))
 
         upd(j, stage="analyze", progress=0, message="Finding the best moments")
         t0 = clipper.usage_summary()["total"]

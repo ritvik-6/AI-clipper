@@ -438,12 +438,12 @@ def concat_clips(files, out_name, cwd):
 # --------------------------------------------------------------------------
 
 def find_clips(video, words, n, min_len, max_len, provider, model, cache_dir):
-    """Caption-independent finder (see shorts.py). Returns clips with title/description/hashtags."""
-    import shorts
+    """Caption-independent finder. Returns clips with title/description/hashtags."""
+    from aiclipper import highlights
     ask = lambda p: call_llm_retry(p, provider, model)
-    return shorts.find_clips(video, words, build_sentences(words), n, min_len, max_len, ask,
-                             snap_to_sentences, Path(cache_dir) / "signals.json",
-                             chunk_segments, CHUNK_CHARS[provider])
+    return highlights.find_clips(video, words, build_sentences(words), n, min_len, max_len, ask,
+                                 snap_to_sentences, Path(cache_dir) / "signals.json",
+                                 chunk_segments, CHUNK_CHARS[provider])
 
 
 def main():
