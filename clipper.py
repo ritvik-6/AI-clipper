@@ -15,163 +15,13 @@ import re
 import shutil
 import subprocess
 import sys
-import threading
 import time
 from pathlib import Path
 
-
-def load_env(path=".env"):
-    """Tiny .env loader: KEY=value lines, no extra package needed."""
-    p = Path(__file__).resolve().parent / path
-    if not p.exists():
-        p = Path(path)
-    if not p.exists():
-        return
-    for line in p.read_text(encoding="utf-8-sig").splitlines():
-        line = line.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        k, v = line.split("=", 1)
-        os.environ.setdefault(k.strip(), v.strip().strip('"').strip("'"))
-
-
-load_env()
-
-# --------------------------------------------------------------------------
-# Token usage tracking (saved to usage.json, counts only this app's calls)
-# --------------------------------------------------------------------------
-
-USAGE_FILE = Path(__file__).resolve().parent / "usage.json"
-_USAGE_LOCK = threading.Lock()
-
-
-def _today():
-    return time.strftime("%Y-%m-%d", time.gmtime())  # UTC day
-
-
-def _load_usage():
-    try:
-        return json.loads(USAGE_FILE.read_text(encoding="utf-8"))
-    except Exception:
-        return {"total": 0, "prompt": 0, "completion": 0, "calls": 0, "days": {}}
-
-
-def record_usage(prompt_tokens, completion_tokens):
-    p, c = int(prompt_tokens or 0), int(completion_tokens or 0)
-    with _USAGE_LOCK:
-        u = _load_usage()
-        u["prompt"] += p
-        u["completion"] += c
-        u["total"] += p + c
-        u["calls"] += 1
-        u["days"][_today()] = u["days"].get(_today(), 0) + p + c
-        USAGE_FILE.write_text(json.dumps(u), encoding="utf-8")
-
-
-def usage_summary():
-    u = _load_usage()
-    today = u["days"].get(_today(), 0)
-    try:
-        limit = int(os.environ.get("DAILY_TOKEN_LIMIT", "0") or 0)
-    except ValueError:
-        limit = 0
-    return {
-        "total": u["total"], "prompt": u["prompt"], "completion": u["completion"],
-        "calls": u["calls"], "today": today, "daily_limit": limit,
-        "remaining": max(0, limit - today) if limit else None,
-    }
-
-
-# --------------------------------------------------------------------------
-# 1. Input
-# --------------------------------------------------------------------------
-def run_ytdlp(args):
-    """Run yt-dlp; on failure, self-update and retry once."""
-    cmd = [sys.executable, "-m", "yt_dlp", *args]
-    r = subprocess.run(cmd, capture_output=True, text=True)
-    if r.returncode != 0:
-        print("yt-dlp failed, updating and retrying...")
-        subprocess.run([sys.executable, "-m", "pip", "install", "-U", "yt-dlp"],
-                       capture_output=True)
-        r = subprocess.run(cmd, capture_output=True, text=True)
-    if r.returncode != 0:
-        lines = (r.stderr or "").strip().splitlines()
-        raise RuntimeError("yt-dlp: " + (lines[-1] if lines else "unknown error"))
-
-def get_video(source: str, workdir: Path) -> Path:
-    """Return a local video path. Downloads with yt-dlp if source is a URL."""
-    if re.match(r"^https?://", source):
-        print("[1/5] Downloading video with yt-dlp...")
-        out_tpl = str(workdir / "source.%(ext)s")
-        run_ytdlp(["-f", "bv*[height<=720]+ba/b[height<=720]/b",
-           "--concurrent-fragments", "4",
-           "--merge-output-format", "mp4",
-           "-o", out_tpl, source])
-        return next(workdir.glob("source.*"))
-    p = Path(source)
-    if not p.exists():
-        sys.exit(f"File not found: {source}")
-    return p
-
-
-# --------------------------------------------------------------------------
-# 2. Transcription (word-level timestamps)
-# --------------------------------------------------------------------------
-
-def load_audio(video: Path):
-    """Decode audio with ffmpeg to 16kHz mono float32 (avoids PyAV issues)."""
-    import numpy as np
-    raw = subprocess.run(
-        ["ffmpeg", "-loglevel", "error", "-i", str(video), "-vn",
-         "-ac", "1", "-ar", "16000", "-f", "s16le", "-"],
-        check=True, capture_output=True,
-    ).stdout
-    return np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
-
-
-def transcribe(video: Path, model_size: str, cache: Path, on_progress=None):
-    """Returns (segments, words). Cached to JSON so reruns are instant."""
-    if cache.exists():
-        print("[2/5] Using cached transcript.")
-        data = json.loads(cache.read_text(encoding="utf-8"))
-        return data["segments"], data["words"]
-
-    from faster_whisper import WhisperModel
-
-    print(f"[2/5] Transcribing with faster-whisper ({model_size})...")
-    try:
-        model = WhisperModel(model_size, device="auto", compute_type="auto")
-    except Exception:
-        model = WhisperModel(model_size, device="cpu", compute_type="int8",
-                             cpu_threads=os.cpu_count() or 4)
-
-    try:
-        audio = load_audio(video)
-    except subprocess.CalledProcessError:
-        audio = []          # video has no audio track
-    if len(audio) == 0:
-        cache.write_text(json.dumps({"segments": [], "words": []}), encoding="utf-8")
-        return [], []
-    print(f"   audio loaded: {len(audio) / 16000:.0f}s of audio", flush=True)
-    seg_iter, info = model.transcribe(
-        audio, word_timestamps=True, vad_filter=True,
-        beam_size=1, condition_on_previous_text=False,
-    )
-    segments, words = [], []
-    for seg in seg_iter:
-        if on_progress:
-            on_progress(min(1, seg.end / info.duration))
-        segments.append({"start": seg.start, "end": seg.end, "text": seg.text.strip()})
-        for w in seg.words or []:
-            words.append({"start": w.start, "end": w.end, "word": w.word.strip()})
-        print(f"   ...{seg.end:7.1f}s / {info.duration:.0f}s", end="\r")
-    print()
-
-    cache.write_text(
-        json.dumps({"segments": segments, "words": words}, ensure_ascii=False),
-        encoding="utf-8",
-    )
-    return segments, words
+from aiclipper.config import CHUNK_CHARS, PROVIDERS, STAGES, load_env
+from aiclipper.media import get_video, load_audio, run_ytdlp
+from aiclipper.transcribe import transcribe
+from aiclipper.usage import record_usage, usage_summary
 
 
 # --------------------------------------------------------------------------
@@ -498,12 +348,12 @@ def concat_clips(files, out_name, cwd):
 # --------------------------------------------------------------------------
 
 def find_clips(video, words, n, min_len, max_len, provider, model, cache_dir):
-    """Caption-independent finder (see shorts.py). Returns clips with title/description/hashtags."""
-    import shorts
+    """Caption-independent finder. Returns clips with title/description/hashtags."""
+    from aiclipper import highlights
     ask = lambda p: call_llm_retry(p, provider, model)
-    return shorts.find_clips(video, words, build_sentences(words), n, min_len, max_len, ask,
-                             snap_to_sentences, Path(cache_dir) / "signals.json",
-                             chunk_segments, CHUNK_CHARS[provider])
+    return highlights.find_clips(video, words, build_sentences(words), n, min_len, max_len, ask,
+                                 snap_to_sentences, Path(cache_dir) / "signals.json",
+                                 chunk_segments, CHUNK_CHARS[provider])
 
 
 def main():

@@ -4,7 +4,7 @@ import json
 import re
 import sys
 
-import signals
+from . import signals
 
 W = {"hook": 0.30, "peak": 0.25, "payoff": 0.20, "standalone": 0.15, "loop": 0.10}
 
@@ -63,6 +63,19 @@ def _json_list(text):
     return json.loads(text[a:b + 1])
 
 
+def _ask_list(ask, prompt, tries=3):
+    """Ask the LLM for a JSON array; retry on empty / non-JSON replies and log what came back."""
+    for k in range(1, tries + 1):
+        raw = ask(prompt) or ""
+        try:
+            if "[" not in raw or "]" not in raw:
+                raise ValueError("no JSON array in reply")
+            return _json_list(raw)
+        except Exception as e:
+            print(f"   bad LLM reply (try {k}/{tries}): {e}; got {raw[:150]!r}")
+    raise ValueError("LLM did not return a JSON array")
+
+
 def _overlap(a, b):
     return a["start"] < b["end"] and a["end"] > b["start"]
 
@@ -95,7 +108,7 @@ def find_clips(video, words, sentences, n, min_len, max_len, ask, snap, cache, c
         prompt = FIND_PROMPT.format(kind=kind, hint=HINTS[kind], n=per, min_len=min_len,
                                     max_len=max_len, timeline="\n".join(lines))
         try:
-            for c in _json_list(ask(prompt)):
+            for c in _ask_list(ask, prompt):
                 try:
                     c["start"], c["end"] = max(0.0, float(c["start"])), float(c["end"])
                     c["score"] = float(c.get("score", 50))
@@ -127,7 +140,7 @@ def find_clips(video, words, sentences, n, min_len, max_len, ask, snap, cache, c
                      f"{text[:350] if text else '(no speech)'}")
     reviews = {}
     try:
-        for r in _json_list(ask(CRITIC_PROMPT.format(cands="\n".join(lines)))):
+        for r in _ask_list(ask, CRITIC_PROMPT.format(cands="\n".join(lines))):
             reviews[int(r["id"])] = r
     except Exception as e:
         print(f"   critic failed ({e}); using finder scores")
