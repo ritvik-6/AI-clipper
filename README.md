@@ -19,13 +19,12 @@ Clips are saved to `./out/`.
 ### Video link returns HTTP 403
 
 The downloader retries temporary failures and tries a compatible single-file
-format. Some hosts still deny automated requests. For a video you can access,
-you can optionally let yt-dlp use your local browser session by adding one of
-these to `.env`, then restarting the app:
+format. If those requests are denied, it automatically retries using your local
+Chrome session. Keep Chrome signed in and run the app as the same Windows user.
+You can select a different browser explicitly in `.env` if you actually use one:
 
 ```
-YTDLP_COOKIES_FROM_BROWSER=firefox
-# or: chrome, edge, brave
+YTDLP_COOKIES_FROM_BROWSER=chrome
 ```
 
 Keep the browser profile available to the same Windows user running the app.

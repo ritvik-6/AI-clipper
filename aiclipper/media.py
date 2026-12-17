@@ -7,17 +7,19 @@ import sys
 from pathlib import Path
 
 
-def run_ytdlp(args):
+def run_ytdlp(args, cookies_used=False):
     """Run yt-dlp and return a useful, credential-safe failure message."""
     cmd = [sys.executable, "-m", "yt_dlp", *args]
     result = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
     if result.returncode != 0:
         detail = (result.stderr or "") + "\n" + (result.stdout or "")
         if re.search(r"HTTP Error 403|HTTP Error 401|403 Forbidden", detail, re.IGNORECASE):
-            if os.environ.get("YTDLP_COOKIES_FROM_BROWSER") or os.environ.get("YTDLP_COOKIES_FILE"):
+            if cookies_used:
+                session = (os.environ.get("YTDLP_COOKIES_FROM_BROWSER")
+                           or ("configured cookie file" if os.environ.get("YTDLP_COOKIES_FILE") else "Chrome"))
                 next_step = (
-                    "The configured browser session was also denied. Refresh the session in that "
-                    "browser and retry, or download the video there and upload the file."
+                    f"The {session} session was also denied. Refresh that session and retry, "
+                    "or upload the video file."
                 )
             else:
                 next_step = (
@@ -52,14 +54,21 @@ def get_video(source: str, workdir: Path) -> Path:
         elif cookie_browser:
             common.extend(["--cookies-from-browser", cookie_browser])
         formats = ("bv*[height<=720]+ba/b[height<=720]/b", "best[height<=720]/best")
+        attempts = [(format_selector, common, bool(cookie_file or cookie_browser))
+                    for format_selector in formats]
+        if not cookie_file and not cookie_browser:
+            attempts.append((formats[0], [*common, "--cookies-from-browser", "chrome"], True))
         last_error = None
-        for attempt, format_selector in enumerate(formats, 1):
+        for attempt, (format_selector, args, cookies_used) in enumerate(attempts, 1):
             for stale in workdir.glob("source.*"):
                 if stale.is_file():
                     stale.unlink()
             try:
-                run_ytdlp([*common, "-f", format_selector, "--concurrent-fragments", "4",
-                           "--merge-output-format", "mp4", "-o", out_tpl, source])
+                if cookies_used and not cookie_file and not cookie_browser:
+                    print("   Retrying with your Chrome session...")
+                run_ytdlp([*args, "-f", format_selector, "--concurrent-fragments", "4",
+                           "--merge-output-format", "mp4", "-o", out_tpl, source],
+                          cookies_used=cookies_used)
                 downloaded = [path for path in workdir.glob("source.*")
                               if path.is_file() and not path.name.endswith((".part", ".ytdl"))]
                 if downloaded:
@@ -67,7 +76,7 @@ def get_video(source: str, workdir: Path) -> Path:
                 raise RuntimeError("yt-dlp completed but did not create a video file.")
             except RuntimeError as error:
                 last_error = error
-                if attempt < len(formats):
+                if attempt < len(attempts):
                     print("   Download format was rejected; retrying with a compatible single-file format...")
         raise last_error
     path = Path(source)
