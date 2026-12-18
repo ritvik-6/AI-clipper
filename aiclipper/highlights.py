@@ -9,6 +9,7 @@ from typing import TypedDict
 from . import signals
 from .config import CHUNK_CHARS
 from .llm import call_llm_retry
+from .usage import usage_context
 
 
 class Clip(TypedDict, total=False):
@@ -178,7 +179,9 @@ def find_clips(video, words, sentences, n, min_len, max_len, ask, snap, cache, c
         prompt = FIND_PROMPT.format(kind=kind, hint=HINTS[kind], n=per, min_len=min_len,
                                     max_len=max_len, timeline="\n".join(lines))
         try:
-            for c in _ask_list(ask, prompt):
+            with usage_context(task="finder"):
+                found = _ask_list(ask, prompt)
+            for c in found:
                 try:
                     c["start"], c["end"] = max(0.0, float(c["start"])), float(c["end"])
                     c["score"] = float(c.get("score", 50))
@@ -210,7 +213,9 @@ def find_clips(video, words, sentences, n, min_len, max_len, ask, snap, cache, c
                      f"{text[:350] if text else '(no speech)'}")
     reviews = {}
     try:
-        for r in _ask_list(ask, CRITIC_PROMPT.format(cands="\n".join(lines))):
+        with usage_context(task="critic"):
+            critic_results = _ask_list(ask, CRITIC_PROMPT.format(cands="\n".join(lines)))
+        for r in critic_results:
             reviews[int(r["id"])] = r
     except Exception as e:
         print(f"   critic failed ({e}); using finder scores")

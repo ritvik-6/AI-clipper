@@ -16,6 +16,13 @@ python clipper.py "https://..." --clips 3 --mode crop
 ```
 Clips are saved to `./out/`.
 
+## Local token analytics
+
+Open `/analytics` in the local web app to review token use by video job, task,
+provider/model, and day. The dashboard defines 1 credit as 100 combined input
+and output tokens; credits are a usage unit, not a currency. Detailed analytics
+start recording with new model calls and are stored in the local SQLite database.
+
 ### Video link returns HTTP 403
 
 The downloader retries temporary failures and tries a compatible single-file

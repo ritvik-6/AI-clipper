@@ -31,7 +31,8 @@ def run(job):
     try:
         result = run_pipeline(source, options, store.output_dir(job["id"]),
                               source_dir=store.job_dir(job["id"]), on_progress=progress,
-                              render_workers=3, file_url_prefix=f"/files/{job['id']}/out")
+                              render_workers=3, file_url_prefix=f"/files/{job['id']}/out",
+                              usage_job_id=job["id"])
         store.update(job, status="done", message="Done", duration=result["duration"],
                      clips=result["clips"], tokens=usage_summary()["total"] - before)
     except (Exception, SystemExit) as error:
