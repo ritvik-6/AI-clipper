@@ -1,6 +1,7 @@
 .env
 out/
 jobs/
+jobs.sqlite3*
 usage.json
 *.mp4
 *.mov
@@ -15,6 +16,7 @@ frontend/dist/
 .freebuff/
 
 *.bak
+cookies*.txt
 out_test*/
 
 out_*/
