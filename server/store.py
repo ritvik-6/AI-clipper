@@ -71,7 +71,7 @@ def output_dir(job_id):
 
 
 def source_files(job_id):
-    return list(job_dir(job_id).glob("src.*"))
+    return [path for path in job_dir(job_id).glob("src.*")]
 
 
 def clip_file(job_id, index):

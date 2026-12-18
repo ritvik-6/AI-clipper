@@ -32,13 +32,16 @@ export const deleteJob = (id) => api(`/api/jobs/${id}`, { method: "DELETE" });
 export const makeStory = (id) => api(`/api/jobs/${id}/story`, { method: "POST" });
 
 /** POST /api/jobs with upload progress. Same multipart fields as before: file or url, plus options. */
-export function postJob(formData, onProgress) {
+export function postJob(formData, onProgress, onUploaded) {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
-    xhr.open("POST", "/api/jobs");
+    const file = formData.get("file");
+    const query = file ? new URLSearchParams({ filename: file.name, options: formData.get("options") || "{}" }) : null;
+    xhr.open("POST", query ? `/api/jobs/upload?${query}` : "/api/jobs");
     xhr.upload.onprogress = (event) => {
       if (event.lengthComputable && onProgress) onProgress(event.loaded / event.total);
     };
+    xhr.upload.onload = () => onUploaded?.();
     xhr.onload = () => {
       let body = {};
       try { body = JSON.parse(xhr.responseText || "{}"); } catch { /* ignore */ }
@@ -54,6 +57,6 @@ export function postJob(formData, onProgress) {
     };
     xhr.onerror = () => reject(new Error("Upload failed. Check your connection and try again."));
     xhr.onabort = () => reject(new Error("Upload cancelled."));
-    xhr.send(formData);
+    xhr.send(file || formData);
   });
 }

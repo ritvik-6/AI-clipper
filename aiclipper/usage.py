@@ -177,9 +177,18 @@ def analytics_summary(days=30, jobs=None):
         task_totals = detailed["tasks"]
         top_task = max(task_totals, key=task_totals.get) if task_totals else "historical"
         total_tokens = max(old_job_total, detailed["tokens"])
+        runs = job.get("runs") or []
+        if not runs and job.get("clips") and job.get("status") in ("done", "error"):
+            runs = [{"started_at": job.get("created"), "status": job.get("status"),
+                     "processing_seconds": job.get("processing_seconds"), "stage_seconds": {},
+                     "clips": [{key: clip.get(key) for key in ("index", "title", "render_seconds")}
+                               for clip in job["clips"]]}]
         video_rows.append(with_credits({**detailed, "tokens": total_tokens,
                                         "name": job.get("name", "Untitled project"),
-                                        "created": job.get("created"), "top_task": top_task}))
+                                        "created": job.get("created"), "top_task": top_task,
+                                        "processing_seconds": job.get("processing_seconds"),
+                                        "clip_count": len(job.get("clips") or []),
+                                        "runs": runs}))
 
     today_tokens = int(legacy.get("days", {}).get(_today(), 0))
     lifetime = {

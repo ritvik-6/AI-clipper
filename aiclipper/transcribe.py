@@ -3,26 +3,36 @@
 import json
 import os
 import subprocess
+from functools import lru_cache
 from pathlib import Path
 
 from .media import load_audio
 
 
-def transcribe(video: Path, model_size: str, cache: Path, on_progress=None):
+@lru_cache(maxsize=1)
+def _model(model_size):
+    from faster_whisper import WhisperModel
+
+    try:
+        return WhisperModel(model_size, device="auto", compute_type="auto")
+    except Exception:
+        return WhisperModel(model_size, device="cpu", compute_type="int8",
+                            cpu_threads=os.cpu_count() or 4)
+
+
+def transcribe(video: Path, model_size: str, cache: Path, on_progress=None, on_status=None):
     """Returns (segments, words). Cached to JSON so reruns are instant."""
     if cache.exists():
         print("[2/5] Using cached transcript.")
         data = json.loads(cache.read_text(encoding="utf-8"))
         return data["segments"], data["words"]
 
-    from faster_whisper import WhisperModel
-
     print(f"[2/5] Transcribing with faster-whisper ({model_size})...")
-    try:
-        model = WhisperModel(model_size, device="auto", compute_type="auto")
-    except Exception:
-        model = WhisperModel(model_size, device="cpu", compute_type="int8",
-                             cpu_threads=os.cpu_count() or 4)
+    if on_status:
+        on_status("Loading speech model")
+    model = _model(model_size)
+    if on_status:
+        on_status("Decoding audio")
 
     try:
         audio = load_audio(video)
@@ -31,6 +41,8 @@ def transcribe(video: Path, model_size: str, cache: Path, on_progress=None):
     if len(audio) == 0:
         cache.write_text(json.dumps({"segments": [], "words": []}), encoding="utf-8")
         return [], []
+    if on_status:
+        on_status("Detecting speech")
     print(f"   audio loaded: {len(audio) / 16000:.0f}s of audio", flush=True)
     seg_iter, info = model.transcribe(
         audio, word_timestamps=True, vad_filter=True,

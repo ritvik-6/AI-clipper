@@ -6,7 +6,9 @@ import Settings from "./Settings.jsx";
 
 function isProbablyMedia(file) {
   if (!file) return false;
-  if (!file.type) return true;
+  if (!file.type || file.type === "application/octet-stream") {
+    return /\.(mp4|m4v|mov|mkv|webm|avi|wmv|mp3|wav|m4a|flac|ogg|opus)$/i.test(file.name);
+  }
   return file.type.startsWith("video/") || file.type.startsWith("audio/");
 }
 
@@ -19,6 +21,7 @@ export default function NewProject({ s, setS, onCreated, createJob }) {
   const [err, setErr] = useState("");
   const [drag, setDrag] = useState(false);
   const [upload, setUpload] = useState(0);
+  const [uploaded, setUploaded] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const shown = useGlide(busy ? upload : 0, attempt, reduced);
   const urlError = validateUrl(url);
@@ -36,17 +39,18 @@ export default function NewProject({ s, setS, onCreated, createJob }) {
   };
 
   const go = async () => {
-    if (tab === "url" && (urlError || !url.trim())) return;
+    if (busy || (tab === "file" && !file) || (tab === "url" && (urlError || !url.trim()))) return;
     setErr("");
     setBusy(true);
     setUpload(0);
+    setUploaded(false);
     setAttempt((n) => n + 1);
     const body = new FormData();
     if (tab === "file" && file) body.append("file", file);
     else body.append("url", url.trim());
     body.append("options", JSON.stringify(s));
     try {
-      const job = await createJob(body, (fraction) => setUpload(fraction));
+      const job = await createJob(body, setUpload, () => setUploaded(true));
       setUpload(1);
       onCreated(job);
     } catch (error) {
@@ -91,9 +95,9 @@ export default function NewProject({ s, setS, onCreated, createJob }) {
           <input
             className="sr-only"
             type="file"
-            accept="video/*,audio/*"
+            accept="video/*,audio/*,.mkv,.mov,.avi,.wmv,.m4v,.flac,.opus"
             disabled={busy}
-            onChange={(e) => chooseFile(e.target.files?.[0])}
+            onChange={(e) => { chooseFile(e.target.files?.[0]); e.target.value = ""; }}
           />
           {file ? (
             <span className="drop-file">
@@ -105,10 +109,10 @@ export default function NewProject({ s, setS, onCreated, createJob }) {
           )}
           {busy ? (
             <span className="upload-block">
-              <span className="meter" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct} aria-label="Upload progress">
-                <i style={{ transform: `scaleX(${shown})` }} />
+              <span className={"meter" + (uploaded || upload === 0 ? " indeterminate" : "")} role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={uploaded || upload === 0 ? undefined : pct} aria-label="Upload progress">
+                <i style={uploaded || upload === 0 ? undefined : { transform: `scaleX(${shown})` }} />
               </span>
-              <small className="nums">{pct}% · {file ? `${file.name} · ${formatBytes(file.size)}` : "Sending link"}</small>
+              <small className="nums">{uploaded ? "Finishing upload and creating project…" : `${pct}% · ${file?.name || "Video"} · ${formatBytes(file?.size || 0)}`}</small>
             </span>
           ) : null}
         </label>
@@ -140,7 +144,7 @@ export default function NewProject({ s, setS, onCreated, createJob }) {
       <Settings s={s} setS={setS} />
       {err ? <p className="field-error" role="alert">{err}</p> : null}
       <button type="button" className="primary make" onClick={go} disabled={!canSubmit} aria-busy={busy}>
-        {busy ? "Uploading…" : "Make clips"}
+        {busy ? (uploaded ? "Creating project…" : tab === "file" ? "Uploading…" : "Submitting…") : "Make clips"}
       </button>
     </div>
   );

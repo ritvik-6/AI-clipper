@@ -58,7 +58,7 @@ export default function ProgressPanel({ job, compact, forceComplete }) {
   const activeMeta = STAGES.find((stage) => stage.id === job?.stage);
   const flavor = useFlavor(job?.stage, job?.status === "running", reduced);
   const pct = Math.round((Number.isFinite(shown) ? shown : 0) * 100);
-  const known = !!activeMeta?.known;
+  const known = job?.progress_known ?? !!activeMeta?.known;
   const message = job?.message || activeMeta?.label || "Working";
 
   useEffect(() => {
