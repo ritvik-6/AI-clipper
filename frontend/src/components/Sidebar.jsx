@@ -47,6 +47,12 @@ export default function Sidebar({ jobs, usage, selectedId, onSelect, onDelete, o
           })}
         </ul>
         {list.length === 0 ? <p className="side-empty">No projects yet</p> : null}
+        <nav className="side-tools" aria-label="Tools">
+          <a className="side-tool-link" href="/analytics">
+            <span className="side-tool-icon" aria-hidden="true">↗</span>
+            <span>Token analytics</span>
+          </a>
+        </nav>
         <div id="usage-slot">
           <UsageWidget usage={usage} />
         </div>

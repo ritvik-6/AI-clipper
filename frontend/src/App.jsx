@@ -5,6 +5,7 @@ import { useUsage } from "./hooks/useUsage.js";
 import JobView from "./components/JobView.jsx";
 import NewProject from "./components/NewProject.jsx";
 import Sidebar from "./components/Sidebar.jsx";
+import AnalyticsPage from "./components/AnalyticsPage.jsx";
 
 function noticesFor(config, provider) {
   if (!config) return [];
@@ -18,6 +19,13 @@ function noticesFor(config, provider) {
 }
 
 export default function App() {
+  if (window.location.pathname.replace(/\/$/, "") === "/analytics") {
+    return <AnalyticsPage />;
+  }
+  return <ClipperApp />;
+}
+
+function ClipperApp() {
   const { jobs, job, selectedId, setSelectedId, config, refresh, upsert, remove, create, retry } = useJobs();
   const [settings, setSetting] = useSettings();
   const usage = useUsage();

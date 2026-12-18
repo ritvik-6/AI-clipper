@@ -19,7 +19,7 @@ def call_llm(prompt, provider, model):
         )
         usage = getattr(msg, "usage", None)
         if usage:
-            record_usage(usage.input_tokens, usage.output_tokens)
+            record_usage(usage.input_tokens, usage.output_tokens, provider, model)
         return "".join(block.text for block in msg.content if block.type == "text")
     from openai import OpenAI
     client = OpenAI(base_url=base_url, api_key=os.environ.get(key_env, "ollama") if key_env else "ollama")
@@ -29,7 +29,7 @@ def call_llm(prompt, provider, model):
     )
     usage = getattr(response, "usage", None)
     if usage:
-        record_usage(usage.prompt_tokens, usage.completion_tokens)
+        record_usage(usage.prompt_tokens, usage.completion_tokens, provider, model)
     return response.choices[0].message.content
 
 

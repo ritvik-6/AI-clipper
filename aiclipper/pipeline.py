@@ -11,7 +11,7 @@ from .media import get_video, probe_duration
 from .render import render_clip
 from .subtitles import build_ass
 from .transcribe import transcribe
-from .usage import usage_summary
+from .usage import usage_context, usage_summary
 
 
 def _ass_color(hex_color):
@@ -20,7 +20,7 @@ def _ass_color(hex_color):
 
 
 def run_pipeline(source, options, output_dir, source_dir=None, on_progress=None, render_workers=1,
-                 file_url_prefix=None):
+                 file_url_prefix=None, usage_job_id=None):
     """Run a complete clip job; progress receives a dict of stage updates."""
     out = Path(output_dir)
     out.mkdir(parents=True, exist_ok=True)
@@ -40,9 +40,10 @@ def run_pipeline(source, options, output_dir, source_dir=None, on_progress=None,
     duration = probe_duration(video)
     report(stage=STAGE_ANALYZE, message="Finding the best moments", progress=0, duration=duration)
     before = usage_summary()["total"]
-    picks = select_clips(video, words, options.get("clips", 5), options.get("min_len", 20),
-                         options.get("max_len", 45), options.get("provider", "groq"),
-                         options.get("model") or options.get("llm") or PROVIDERS[options.get("provider", "groq")][2], out)
+    with usage_context(job_id=usage_job_id):
+        picks = select_clips(video, words, options.get("clips", 5), options.get("min_len", 20),
+                             options.get("max_len", 45), options.get("provider", "groq"),
+                             options.get("model") or options.get("llm") or PROVIDERS[options.get("provider", "groq")][2], out)
     tokens = usage_summary()["total"] - before
     report(stage=STAGE_RENDER, message="Cutting and captioning", progress=0, tokens=tokens)
     print(f"[4/5] Rendering {len(picks)} clips...")

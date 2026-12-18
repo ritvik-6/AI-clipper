@@ -15,7 +15,7 @@ from aiclipper.config import PROVIDERS
 from aiclipper.media import probe_duration
 from aiclipper.story import plan_story
 from aiclipper.render import concat_clips
-from aiclipper.usage import usage_summary
+from aiclipper.usage import analytics_summary, usage_context, usage_summary
 from . import store, worker
 
 
@@ -68,6 +68,13 @@ def config():
 @app.get("/api/usage")
 def usage():
     return usage_summary()
+
+
+@app.get("/api/analytics")
+def analytics(days: int = 30):
+    if days not in (0, 7, 30, 90, 365):
+        raise HTTPException(400, "Choose all time, 7, 30, 90, or 365 days.")
+    return analytics_summary(days, store.list())
 
 
 @app.get("/api/jobs")
@@ -132,7 +139,8 @@ def story(jid: str):
         raise HTTPException(400, "Need a finished job with at least 2 clips.")
     output = store.output_dir(jid)
     try:
-        plan = plan_story(job["clips"], job["options"]["provider"], model_for(job["options"]))
+        with usage_context(job_id=jid, task="story"):
+            plan = plan_story(job["clips"], job["options"]["provider"], model_for(job["options"]))
         files = [f"clip_{index:02d}.mp4" for index in plan["order"]]
         concat_clips(files, "story.mp4", output)
     except Exception as error:

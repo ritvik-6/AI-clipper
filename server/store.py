@@ -118,9 +118,12 @@ def update(job, **fields):
 
 
 def delete_job(job_id):
+    from aiclipper.usage import delete_job_usage
+
     with _LOCK:
         with _connect() as connection:
             connection.execute("DELETE FROM jobs WHERE id = ?", (job_id,))
+        delete_job_usage(job_id)
         shutil.rmtree(job_dir(job_id), ignore_errors=True)
 
 
