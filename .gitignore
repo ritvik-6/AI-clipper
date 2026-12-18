@@ -1,6 +1,7 @@
 .env
 out/
 jobs/
+jobs.sqlite3*
 usage.json
 *.mp4
 *.mov
