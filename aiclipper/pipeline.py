@@ -2,6 +2,8 @@
 
 import json
 import shutil
+import threading
+import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
@@ -31,35 +33,62 @@ def run_pipeline(source, options, output_dir, source_dir=None, on_progress=None,
             on_progress(values)
 
     if str(source).startswith(("http://", "https://")):
-        report(stage=STAGE_DOWNLOAD, message="Downloading video", progress=0)
+        report(stage=STAGE_DOWNLOAD, message="Downloading video", progress=0, progress_known=False)
     video = get_video(str(source), source_workdir)
 
-    report(stage=STAGE_TRANSCRIBE, message="Transcribing speech", progress=0)
+    report(stage=STAGE_TRANSCRIBE, message="Preparing speech transcription", progress=0, progress_known=False)
+    last_transcript_report = 0.0
+
+    def transcript_progress(progress):
+        nonlocal last_transcript_report
+        now = time.monotonic()
+        if now - last_transcript_report >= 1 or progress >= 1:
+            report(progress=progress, progress_known=True, message="Transcribing speech")
+            last_transcript_report = now
+
     segments, words = transcribe(video, options.get("whisper", "small"), out / "transcript.json",
-                                 on_progress=lambda progress: report(progress=progress))
+                                 on_progress=transcript_progress,
+                                 on_status=lambda message: report(message=message, progress_known=False))
     duration = probe_duration(video)
-    report(stage=STAGE_ANALYZE, message="Finding the best moments", progress=0, duration=duration)
+    report(stage=STAGE_ANALYZE, message="Finding the best moments", progress=0, progress_known=False, duration=duration)
     before = usage_summary()["total"]
     with usage_context(job_id=usage_job_id):
         picks = select_clips(video, words, options.get("clips", 5), options.get("min_len", 20),
                              options.get("max_len", 45), options.get("provider", "groq"),
                              options.get("model") or options.get("llm") or PROVIDERS[options.get("provider", "groq")][2], out)
     tokens = usage_summary()["total"] - before
-    report(stage=STAGE_RENDER, message="Cutting and captioning", progress=0, tokens=tokens)
+    report(stage=STAGE_RENDER, message="Cutting and captioning", progress=0, progress_known=False, tokens=tokens)
     print(f"[4/5] Rendering {len(picks)} clips...")
 
+    render_lock = threading.Lock()
+    fractions = {}
+    last_report = 0.0
+
+    def render_progress(index, fraction):
+        nonlocal last_report
+        with render_lock:
+            fractions[index] = max(fractions.get(index, 0), fraction)
+            now = time.monotonic()
+            if now - last_report >= 1 and picks:
+                report(progress=sum(fractions.values()) / len(picks), progress_known=True)
+                last_report = now
+
     def make(index, clip):
+        started = time.perf_counter()
         ass_name, out_name = f"clip_{index:02d}.ass", f"clip_{index:02d}.mp4"
         build_ass(words, clip["start"], clip["end"], out / ass_name,
                   font=options.get("font", "Arial"), size=options.get("font_size", 84),
                   upper=options.get("upper", True),
                   highlight=_ass_color(options["highlight"]) if options.get("highlight") else None)
         print(f"   clip {index}: {clip['start']:.1f}s -> {clip['end']:.1f}s  | {clip.get('title', '')}")
-        render_clip(video, clip, ass_name, out_name, out, options.get("mode", "blur"))
+        render_clip(video, clip, ass_name, out_name, out, options.get("mode", "blur"),
+                    on_progress=lambda fraction: render_progress(index, fraction))
         result = {key: value for key, value in clip.items() if key not in ("why", "id")}
         if file_url_prefix:
             result["index"] = index
         result["file"] = f"{file_url_prefix}/{out_name}" if file_url_prefix else out_name
+        result["render_seconds"] = round(time.perf_counter() - started, 3)
+        render_progress(index, 1)
         return result
 
     results = []
@@ -71,11 +100,12 @@ def run_pipeline(source, options, output_dir, source_dir=None, on_progress=None,
             for future in as_completed(futures):
                 completed[futures[future]] = future.result()
                 results = [completed[index] for index in sorted(completed)]
-                report(progress=len(completed) / len(picks), clips=results)
+                with render_lock:
+                    report(clips=results)
     else:
         for index, clip in enumerate(picks, 1):
             results.append(make(index, clip))
-            report(progress=index / len(picks), clips=results)
+            report(clips=results)
     (out / "clips.json").write_text(json.dumps(results, indent=2), encoding="utf-8")
     report(progress=1, clips=results, duration=duration, tokens=tokens)
     summary = usage_summary()

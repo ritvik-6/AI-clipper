@@ -7,9 +7,10 @@ import shutil
 import uuid
 from pathlib import Path
 
-from fastapi import Body, FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import Body, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.concurrency import run_in_threadpool
 
 from aiclipper.config import PROVIDERS
 from aiclipper.media import probe_duration
@@ -88,18 +89,21 @@ def one(jid):
 
 
 @app.post("/api/jobs")
-async def create(file: UploadFile = File(None), url: str = Form(""), options: str = Form("{}")):
+def create(file: UploadFile = File(None), url: str = Form(""), options: str = Form("{}")):
     if not file and not url.strip():
         raise HTTPException(400, "Add a file or a link.")
     job_id = uuid.uuid4().hex[:10]
     directory = store.job_dir(job_id)
     directory.mkdir(parents=True, exist_ok=True)
     if file:
-        with open(directory / ("src" + Path(file.filename).suffix), "wb") as output:
-            shutil.copyfileobj(file.file, output)
-    job = {"id": job_id, "name": file.filename if file else url.strip(),
-           "source_type": "file" if file else "url", "url": url.strip(), "status": "queued",
-           "stage": "download" if not file else "transcribe", "progress": 0, "message": "Queued",
+        with open(directory / ("src" + (Path(file.filename).suffix or ".bin")), "wb") as output:
+            shutil.copyfileobj(file.file, output, length=1024 * 1024)
+    return queue_job(job_id, file.filename if file else url.strip(), "file" if file else "url", url, options)
+
+
+def queue_job(job_id, name, source_type, url, options):
+    job = {"id": job_id, "name": name, "source_type": source_type, "url": url.strip(), "status": "queued",
+           "stage": "download" if source_type == "url" else "transcribe", "progress": 0, "message": "Queued",
            "created": __import__("time").time(), "options": clean(json.loads(options)),
            "duration": 0, "error": None, "clips": [], "story": None, "tokens": 0}
     store.create(job)
@@ -107,9 +111,37 @@ async def create(file: UploadFile = File(None), url: str = Form(""), options: st
     return job
 
 
+@app.post("/api/jobs/upload")
+async def upload(request: Request, filename: str, options: str = "{}"):
+    # Stream directly to the job folder, avoiding a second copy of large uploads.
+    clean(json.loads(options))
+    job_id = uuid.uuid4().hex[:10]
+    directory = store.job_dir(job_id)
+    directory.mkdir(parents=True, exist_ok=True)
+    source = directory / ("src" + (Path(filename).suffix or ".bin"))
+    try:
+        with source.open("wb") as output:
+            async for chunk in request.stream():
+                if chunk:
+                    await run_in_threadpool(output.write, chunk)
+        return await run_in_threadpool(queue_job, job_id, filename, "file", "", options)
+    except BaseException:
+        source.unlink(missing_ok=True)
+        try:
+            directory.rmdir()
+        except OSError:
+            pass
+        raise
+
+
 @app.post("/api/jobs/{jid}/retry")
 def retry(jid: str, options: dict | None = Body(None)):
     job = get_job(jid)
+    if not job.get("runs") and job.get("clips"):
+        job["runs"] = [{"started_at": job.get("created"), "status": job.get("status"),
+                        "processing_seconds": job.get("processing_seconds"), "stage_seconds": {},
+                        "clips": [{key: clip.get(key) for key in ("index", "title", "render_seconds")}
+                                  for clip in job["clips"]]}]
     if options:
         job["options"] = clean({**job["options"], **options})
     store.update(job, status="queued", message="Queued", clips=[], story=None, error=None)

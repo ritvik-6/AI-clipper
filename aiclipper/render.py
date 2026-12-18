@@ -4,7 +4,7 @@ import subprocess
 from pathlib import Path
 
 
-def render_clip(video: Path, clip, ass_name: str, out_name: str, cwd: Path, mode: str):
+def render_clip(video: Path, clip, ass_name: str, out_name: str, cwd: Path, mode: str, on_progress=None):
     """Runs ffmpeg inside `cwd` so the ASS filename needs no path escaping."""
     duration = clip["end"] - clip["start"]
     if mode == "crop":
@@ -31,7 +31,22 @@ def render_clip(video: Path, clip, ass_name: str, out_name: str, cwd: Path, mode
         "-movflags", "+faststart",
         out_name,
     ]
-    subprocess.run(command, check=True, cwd=str(cwd))
+    if not on_progress:
+        subprocess.run(command, check=True, cwd=str(cwd))
+        return
+    command[1:1] = ["-nostats", "-progress", "pipe:1"]
+    with subprocess.Popen(command, cwd=str(cwd), stdout=subprocess.PIPE,
+                          text=True, encoding="utf-8", errors="replace") as process:
+        for line in process.stdout:
+            key, _, value = line.strip().partition("=")
+            if key == "out_time_us" and duration > 0:
+                try:
+                    on_progress(min(1, max(0, int(value) / 1_000_000 / duration)))
+                except ValueError:
+                    pass
+        code = process.wait()
+    if code:
+        raise subprocess.CalledProcessError(code, command)
 
 
 def concat_clips(files, out_name, cwd):

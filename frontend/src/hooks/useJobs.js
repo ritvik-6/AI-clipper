@@ -44,7 +44,7 @@ export function useJobs() {
     }
   }, [refresh]);
 
-  const create = useCallback((formData, onProgress) => postJob(formData, onProgress), []);
+  const create = useCallback((formData, onProgress, onUploaded) => postJob(formData, onProgress, onUploaded), []);
   const retry = useCallback((id, options) => retryJob(id, options), []);
 
   const job = jobs.find((item) => item.id === selectedId) || null;

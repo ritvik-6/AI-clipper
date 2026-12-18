@@ -58,7 +58,7 @@ export function overallTarget(job) {
       continue;
     }
     const meta = STAGES.find((stage) => stage.id === id);
-    const fraction = meta?.known ? clamp01(job.progress) : 0;
+    const fraction = (job.progress_known ?? meta?.known) ? clamp01(job.progress) : 0;
     return completed + share * fraction;
   }
   return 0;
@@ -67,7 +67,7 @@ export function overallTarget(job) {
 export function stageTarget(job) {
   if (!job) return 0;
   const meta = STAGES.find((stage) => stage.id === job.stage);
-  if (!meta?.known) return 0;
+  if (!(job.progress_known ?? meta?.known)) return 0;
   if (job.status === "done") return 1;
   return clamp01(job.progress);
 }

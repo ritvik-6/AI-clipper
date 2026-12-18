@@ -4,6 +4,37 @@ import { getAnalytics } from "../api.js";
 const EMPTY = { summary: { tokens: 0, credits: 0, calls: 0, input_tokens: 0, output_tokens: 0, today_tokens: 0, today_credits: 0 },
   daily: [], monthly: [], tasks: [], models: [], videos: [] };
 const TASK_NAMES = { finder: "Finding candidates", critic: "Scoring clips", story: "Planning story", other: "Other", historical: "Historical · task unknown" };
+const STAGE_NAMES = { download: "Download", transcribe: "Transcription", analyze: "Analysis", render: "Rendering" };
+
+function duration(value) {
+  if (value == null || !Number.isFinite(Number(value))) return "Not recorded";
+  const seconds = Number(value);
+  if (seconds < 60) return `${seconds.toFixed(seconds < 10 ? 1 : 0)}s`;
+  const whole = Math.round(seconds);
+  const hours = Math.floor(whole / 3600);
+  const minutes = Math.floor((whole % 3600) / 60);
+  return `${hours ? `${hours}h ` : ""}${minutes}m ${whole % 60}s`;
+}
+
+function RunDetails({ runs }) {
+  if (!runs?.length) return null;
+  return (
+    <details className="analytics-run-details">
+      <summary>Processing details</summary>
+      {runs.map((run, index) => (
+        <div className="analytics-run" key={`${run.started_at}-${index}`}>
+          <strong>Run {index + 1} · {duration(run.processing_seconds)}{run.status === "error" ? " · Failed" : ""}</strong>
+          <p>{Object.entries(run.stage_seconds || {}).map(([stage, seconds]) => `${STAGE_NAMES[stage] || stage}: ${duration(seconds)}`).join(" · ")}</p>
+          {(run.clips || []).length ? (
+            <ul>{run.clips.map((clip, clipIndex) => (
+              <li key={clip.index ?? clipIndex}>Clip {clip.index ?? clipIndex + 1}: {clip.title || "Untitled"} · {duration(clip.render_seconds)}</li>
+            ))}</ul>
+          ) : <p>No completed clips recorded.</p>}
+        </div>
+      ))}
+    </details>
+  );
+}
 
 function number(value) {
   return Number(value || 0).toLocaleString(undefined, { maximumFractionDigits: 2 });
@@ -104,7 +135,7 @@ export default function AnalyticsPage() {
           <div>
             <p className="analytics-eyebrow">LOCAL DEVELOPER VIEW</p>
             <h1>Token analytics</h1>
-            <p className="analytics-lede">Review your full usage history and see how each video job uses tokens.</p>
+            <p className="analytics-lede">Review token usage and processing times for each video job.</p>
           </div>
           <label className="analytics-period">
             <span>Time range</span>
@@ -175,18 +206,20 @@ export default function AnalyticsPage() {
 
         <section className="analytics-panel analytics-video-panel">
           <div className="analytics-panel-head">
-            <div><h2>Usage per video</h2><p>Highest token use first</p></div>
+            <div><h2>Usage per video</h2><p>Highest token use first · expand a project for timing details</p></div>
             <span className="analytics-unit">{videos.length} JOBS</span>
           </div>
           {videos.length ? (
             <div className="analytics-table-wrap">
               <table className="analytics-table">
-                <thead><tr><th scope="col">Video</th><th scope="col">Top task</th><th scope="col">Tokens</th><th scope="col">Credits</th><th scope="col">Calls</th></tr></thead>
+                <thead><tr><th scope="col">Video</th><th scope="col">Top task</th><th scope="col">Clips made</th><th scope="col">Last run time</th><th scope="col">Tokens</th><th scope="col">Credits</th><th scope="col">Calls</th></tr></thead>
                 <tbody>
                   {videos.map((video) => (
                     <tr key={video.job_id}>
-                      <th scope="row"><span>{video.name}</span>{video.created ? <small>{new Date(video.created * 1000).toLocaleDateString()}</small> : null}</th>
+                      <th scope="row"><span>{video.name}</span>{video.created ? <small>{new Date(video.created * 1000).toLocaleDateString()}</small> : null}<RunDetails runs={video.runs} /></th>
                       <td>{TASK_NAMES[video.top_task] || video.top_task}</td>
+                      <td className="nums">{video.runs?.length ? video.runs.reduce((total, run) => total + (run.clips?.length || 0), 0) : number(video.clip_count)}</td>
+                      <td className="nums">{duration(video.processing_seconds)}</td>
                       <td className="nums">{number(video.tokens)}</td>
                       <td className="nums">{number(video.credits)}</td>
                       <td className="nums">{video.calls ? number(video.calls) : "—"}</td>
@@ -197,7 +230,7 @@ export default function AnalyticsPage() {
             </div>
           ) : <EmptyState />}
         </section>
-        <p className="analytics-footnote">Lifetime and daily totals include past usage. Per-video totals use each saved project’s token count. Task and model breakdowns are available for recorded calls; older calls can’t be split by task or model.</p>
+        <p className="analytics-footnote">Processing time excludes upload and queue time. Clip render times can overlap when clips render together. Older projects have no recorded timings. Lifetime and daily totals include past usage; task and model breakdowns require recorded calls.</p>
       </main>
     </div>
   );
