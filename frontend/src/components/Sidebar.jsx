@@ -1,7 +1,8 @@
 import { useState } from "react";
 import { ago } from "../format.js";
+import UsageWidget from "./UsageWidget.jsx";
 
-export default function Sidebar({ jobs, selectedId, onSelect, onDelete, onNew, open, onClose, onToggle }) {
+export default function Sidebar({ jobs, usage, selectedId, onSelect, onDelete, onNew, open, onClose, onToggle }) {
   const [confirmId, setConfirmId] = useState(null);
   const list = Array.isArray(jobs) ? jobs : [];
 
@@ -46,8 +47,9 @@ export default function Sidebar({ jobs, selectedId, onSelect, onDelete, onNew, o
           })}
         </ul>
         {list.length === 0 ? <p className="side-empty">No projects yet</p> : null}
-        {/* Future token usage widget */}
-        <div id="usage-slot" />
+        <div id="usage-slot">
+          <UsageWidget usage={usage} />
+        </div>
     </aside>
   );
 }

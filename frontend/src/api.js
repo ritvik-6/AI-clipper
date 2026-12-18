@@ -17,6 +17,7 @@ export async function api(url, opts) {
 
 export const getJobs = () => api("/api/jobs");
 export const getConfig = () => api("/api/config");
+export const getUsage = () => api("/api/usage");
 
 export function retryJob(id, opts) {
   return api(`/api/jobs/${id}/retry`, {
