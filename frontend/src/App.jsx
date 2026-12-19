@@ -6,6 +6,7 @@ import JobView from "./components/JobView.jsx";
 import NewProject from "./components/NewProject.jsx";
 import Sidebar from "./components/Sidebar.jsx";
 import AnalyticsPage from "./components/AnalyticsPage.jsx";
+import StoragePage from "./components/StoragePage.jsx";
 
 function noticesFor(config, provider) {
   if (!config) return [];
@@ -21,6 +22,9 @@ function noticesFor(config, provider) {
 export default function App() {
   if (window.location.pathname.replace(/\/$/, "") === "/analytics") {
     return <AnalyticsPage />;
+  }
+  if (window.location.pathname.replace(/\/$/, "") === "/storage") {
+    return <StoragePage />;
   }
   return <ClipperApp />;
 }

@@ -1593,6 +1593,31 @@ main {
 .analytics-run ul {
   padding-left: 16px;
 }
+.storage-settings {
+  margin-bottom: 18px;
+  display: grid;
+  gap: 14px;
+}
+.storage-settings h2, .storage-settings p {
+  margin: 0;
+}
+.storage-settings > label:not(.check) {
+  display: grid;
+  gap: 8px;
+  max-width: 260px;
+}
+.storage-settings select {
+  padding: 9px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-input);
+  background: var(--card);
+  color: var(--ink);
+}
+.storage-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
 .analytics-empty,
 .analytics-loading,
 .analytics-footnote {

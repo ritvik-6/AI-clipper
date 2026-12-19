@@ -60,7 +60,7 @@ def run(job):
                               source_dir=store.job_dir(job["id"]), on_progress=progress,
                               render_workers=3, file_url_prefix=f"/files/{job['id']}/out",
                               usage_job_id=job["id"])
-        store.update(job, status="done", message="Done", duration=result["duration"],
+        store.update(job, status="done", message="Done", completed_at=time.time(), duration=result["duration"],
                      clips=result["clips"], tokens=usage_summary()["total"] - before,
                      **finish_timing("done"))
     except (Exception, SystemExit) as error:
