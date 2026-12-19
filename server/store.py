@@ -1,6 +1,7 @@
 """SQLite job persistence behind the store interface."""
 
 import json
+import os
 import shutil
 import sqlite3
 import threading
@@ -14,6 +15,8 @@ JOBS = PROJECT_ROOT / "jobs"
 DB_PATH = PROJECT_ROOT / "jobs.sqlite3"
 JOBS.mkdir(exist_ok=True)
 _LOCK = threading.RLock()
+_IN_USE = {}
+RETENTION_DAYS = (7, 30, 90)
 
 
 @contextmanager
@@ -39,6 +42,7 @@ def _initialize():
             "id TEXT PRIMARY KEY, created REAL NOT NULL, updated REAL NOT NULL, payload TEXT NOT NULL)"
         )
         connection.execute("CREATE INDEX IF NOT EXISTS jobs_created_idx ON jobs(created DESC)")
+        connection.execute("CREATE TABLE IF NOT EXISTS app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
         # One-time import of jobs created by the previous JSON-file store.
         for path in JOBS.glob("*/job.json"):
             try:
@@ -121,10 +125,101 @@ def delete_job(job_id):
     from aiclipper.usage import delete_job_usage
 
     with _LOCK:
+        directory = job_dir(job_id)
+        if directory.resolve().parent != JOBS.resolve() or directory.is_symlink():
+            raise ValueError("Invalid job folder")
+        if directory.exists():
+            shutil.rmtree(directory)
         with _connect() as connection:
             connection.execute("DELETE FROM jobs WHERE id = ?", (job_id,))
         delete_job_usage(job_id)
-        shutil.rmtree(job_dir(job_id), ignore_errors=True)
+
+
+@contextmanager
+def job_lock():
+    with _LOCK:
+        yield
+
+
+@contextmanager
+def hold_job(job_id):
+    with _LOCK:
+        job = get(job_id)
+        if job is not None:
+            _IN_USE[job_id] = _IN_USE.get(job_id, 0) + 1
+    try:
+        yield job
+    finally:
+        if job is not None:
+            with _LOCK:
+                _IN_USE[job_id] -= 1
+                if not _IN_USE[job_id]:
+                    del _IN_USE[job_id]
+
+
+def setting(key, default=None):
+    with _LOCK, _connect() as connection:
+        row = connection.execute("SELECT value FROM app_settings WHERE key = ?", (key,)).fetchone()
+    return json.loads(row["value"]) if row else default
+
+
+def set_setting(key, value):
+    with _LOCK, _connect() as connection:
+        connection.execute("INSERT INTO app_settings(key, value) VALUES (?, ?) "
+                           "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, json.dumps(value)))
+
+
+def folder_bytes(job_id):
+    directory = job_dir(job_id)
+    total = 0
+    if directory.resolve().parent != JOBS.resolve() or directory.is_symlink():
+        return 0
+    for root, _, files in os.walk(directory, followlinks=False):
+        for name in files:
+            try:
+                total += (Path(root) / name).stat().st_size
+            except OSError:
+                pass
+    return total
+
+
+def _expired(job, days, now):
+    finished = job.get("completed_at") or job.get("updated") or job.get("created")
+    return (job.get("status") == "done" and job["id"] not in _IN_USE and finished is not None
+            and float(finished) <= now - days * 86400)
+
+
+def storage_summary(days):
+    with _LOCK:
+        jobs = list()
+        now = time.time()
+        sizes = [(job, folder_bytes(job["id"])) for job in jobs]
+        return {"retention_days": setting("retention_days"), "last_cleanup": setting("last_cleanup"),
+                "total_bytes": sum(size for _, size in sizes),
+                "eligible_jobs": sum(1 for job, _ in sizes if _expired(job, days, now)),
+                "eligible_bytes": sum(size for job, size in sizes if _expired(job, days, now))}
+
+
+def cleanup_expired():
+    with _LOCK:
+        days = setting("retention_days")
+        if days not in RETENTION_DAYS:
+            return
+        now = time.time()
+        removed, freed, failed = 0, 0, 0
+        for job in list():
+            if not _expired(job, days, now):
+                continue
+            size = folder_bytes(job["id"])
+            try:
+                delete_job(job["id"])
+            except (OSError, ValueError) as error:
+                failed += 1
+                print(f"Storage cleanup could not remove {job['id']}: {error}")
+                continue
+            removed += 1
+            freed += size
+        set_setting("last_cleanup", {"at": now, "removed": removed, "bytes": freed, "failed": failed})
 
 
 def delete_clip(job_id, index):

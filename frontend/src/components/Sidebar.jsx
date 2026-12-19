@@ -52,6 +52,10 @@ export default function Sidebar({ jobs, usage, selectedId, onSelect, onDelete, o
             <span className="side-tool-icon" aria-hidden="true">↗</span>
             <span>Token analytics</span>
           </a>
+          <a className="side-tool-link" href="/storage">
+            <span className="side-tool-icon" aria-hidden="true">▤</span>
+            <span>Storage cleanup</span>
+          </a>
         </nav>
         <div id="usage-slot">
           <UsageWidget usage={usage} />

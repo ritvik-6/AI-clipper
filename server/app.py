@@ -17,7 +17,7 @@ from aiclipper.media import probe_duration
 from aiclipper.story import plan_story
 from aiclipper.render import concat_clips
 from aiclipper.usage import analytics_summary, usage_context, usage_summary
-from . import store, worker
+from . import cleanup, store, worker
 
 
 app = FastAPI()
@@ -55,6 +55,12 @@ def get_job(job_id):
 @app.on_event("startup")
 def startup():
     worker.start()
+    cleanup.start()
+
+
+@app.on_event("shutdown")
+def shutdown():
+    cleanup.stop()
 
 
 @app.get("/api/config")
@@ -76,6 +82,22 @@ def analytics(days: int = 30):
     if days not in (0, 7, 30, 90, 365):
         raise HTTPException(400, "Choose all time, 7, 30, 90, or 365 days.")
     return analytics_summary(days, store.list())
+
+
+@app.get("/api/storage")
+def storage(days: int = 30):
+    if days not in store.RETENTION_DAYS:
+        raise HTTPException(400, "Choose 7, 30, or 90 days.")
+    return {**store.storage_summary(days), "preview_days": days}
+
+
+@app.put("/api/storage")
+def storage_settings(retention_days: int | None = Body(..., embed=True)):
+    if retention_days is not None and retention_days not in store.RETENTION_DAYS:
+        raise HTTPException(400, "Choose 7, 30, or 90 days.")
+    store.set_setting("retention_days", retention_days)
+    cleanup.wake()
+    return {"retention_days": retention_days}
 
 
 @app.get("/api/jobs")
@@ -136,6 +158,11 @@ async def upload(request: Request, filename: str, options: str = "{}"):
 
 @app.post("/api/jobs/{jid}/retry")
 def retry(jid: str, options: dict | None = Body(None)):
+    with store.job_lock():
+        return retry_locked(jid, options)
+
+
+def retry_locked(jid, options):
     job = get_job(jid)
     if not job.get("runs") and job.get("clips"):
         job["runs"] = [{"started_at": job.get("created"), "status": job.get("status"),
@@ -166,7 +193,13 @@ def download(jid: str, n: int):
 
 @app.post("/api/jobs/{jid}/story")
 def story(jid: str):
-    job = get_job(jid)
+    with store.hold_job(jid) as job:
+        if job is None:
+            raise HTTPException(404, "Job not found")
+        return make_story(jid, job)
+
+
+def make_story(jid, job):
     if job["status"] != "done" or len(job["clips"]) < 2:
         raise HTTPException(400, "Need a finished job with at least 2 clips.")
     output = store.output_dir(jid)

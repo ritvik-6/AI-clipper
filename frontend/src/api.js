@@ -19,6 +19,12 @@ export const getJobs = () => api("/api/jobs");
 export const getConfig = () => api("/api/config");
 export const getUsage = () => api("/api/usage");
 export const getAnalytics = (days = 30) => api(`/api/analytics?days=${days}`);
+export const getStorage = (days = 30) => api(`/api/storage?days=${days}`);
+export const saveStorage = (retentionDays) => api("/api/storage", {
+  method: "PUT",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ retention_days: retentionDays }),
+});
 
 export function retryJob(id, opts) {
   return api(`/api/jobs/${id}/retry`, {
